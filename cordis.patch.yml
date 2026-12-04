@@ -1,0 +1,38 @@
+- insert:
+    - id: dsh-vox
+      name: '@local/dsh-vox'
+      config:
+        # 设备通道路径与端口。端口必须自己监听 0.0.0.0：DSH 的 webServer 只绑 127.0.0.1，
+        # 局域网里的设备连不到。
+        path: /device/ws
+        devicePort: 8098
+        token: ''
+        # 设备"独立会话"的工作目录；空则用 workingDirectory 的默认目录。
+        cwd: ''
+        agentPreset: ''
+        # 语音挑起的回合怎么进入会话：queue 等当前回合结束，steer 插队。
+        promptMode: queue
+        turnTimeoutMs: 180000
+        language: zh
+        # builtin = DSH 自带 speechToText / textToSpeech（默认）
+        # sidecar = 本地 Python 语音服务（可选，未随本包提供）
+        voice:
+          mode: builtin
+          sampleRate: 16000
+        # 固定的短指令（停 / 新会话 / 状态 / 再说一遍）在本机直接执行，不走模型。
+        intent: true
+        # 设备来源的回合，危险工具先在设备上朗读确认。
+        deviceConfirm: true
+        # 免按键：设备持续上行，网关按能量分段并匹配唤醒词。
+        handsFree: true
+        wakeWords:
+          - 你好DSH
+          - 你好大肥鱼
+          - 嗨DSH
+          - 嗨大肥鱼
+        wakeReply: 我在。
+        wakeArmMs: 6000
+        guardedTools: []
+        maxSpeakChars: 600
+        ttsMinChars: 8
+        ttsMaxChars: 120

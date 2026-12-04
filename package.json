@@ -1,0 +1,58 @@
+{
+  "name": "@local/dsh-vox",
+  "version": "0.7.1",
+  "type": "module",
+  "description": "DSH 语音终端插件：让 ESP32 语音芯片成为 DeepSeek Harness 的耳朵和嘴（语音对话、免提唤醒、设备面板、图片下发）",
+  "license": "MIT",
+  "author": "WmjXiaoJun",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WmjXiaoJun/dsh-vox.git"
+  },
+  "homepage": "https://github.com/WmjXiaoJun/dsh-vox#readme",
+  "bugs": {
+    "url": "https://github.com/WmjXiaoJun/dsh-vox/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "voice",
+    "esp32",
+    "speech",
+    "tts",
+    "stt"
+  ],
+  "exports": {
+    ".": "./vox40.mjs",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "vox40.mjs",
+    "client.js",
+    "lib/*.js",
+    "lib/dashboard.html",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "docs/DETAIL.md"
+  ],
+  "engines": {
+    "dsh": ">=0.2.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

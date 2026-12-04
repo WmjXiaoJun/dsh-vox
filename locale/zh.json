@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "语音终端（Vox）",
+    "description": "把一台 ESP32 语音设备接成 DSH 的耳朵和嘴：说一句话就进真实会话，回答边生成边朗读，并能用语音控制 DSH 的全部能力。",
+    "detail": "docs/DETAIL.md"
+  }
+}

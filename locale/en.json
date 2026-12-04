@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Voice Terminal (Vox)",
+    "description": "Turns an ESP32 voice device into DSH's ears and mouth: one sentence enters a real session, answers are streamed back as speech, and the device can control everything DSH can do.",
+    "detail": "docs/DETAIL.md"
+  }
+}

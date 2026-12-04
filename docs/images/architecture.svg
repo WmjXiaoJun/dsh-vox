@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="360" viewBox="0 0 960 360" role="img" aria-label="DSH 语音终端架构图">
+  <rect width="960" height="360" fill="#151517"/>
+  <g font-family="-apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif" text-anchor="middle">
+    <!-- 芯片 -->
+    <rect x="40" y="96" width="220" height="168" rx="18" fill="#1b1b1c" stroke="#2c2c2e"/>
+    <text x="150" y="132" fill="#ebedf2" font-size="20" font-weight="600">ESP32-C3</text>
+    <text x="150" y="160" fill="#979da6" font-size="14">麦克风 · 喇叭 · 屏幕 · 按键</text>
+    <rect x="70" y="180" width="160" height="28" rx="8" fill="#232326"/>
+    <text x="150" y="199" fill="#979da6" font-size="13">ST7789 240×320</text>
+    <rect x="70" y="216" width="160" height="28" rx="8" fill="#232326"/>
+    <text x="150" y="235" fill="#979da6" font-size="13">ES8311 编解码器</text>
+
+    <!-- 网关 -->
+    <rect x="360" y="86" width="240" height="188" rx="18" fill="#1b1b1c" stroke="#2c2c2e"/>
+    <text x="480" y="122" fill="#ebedf2" font-size="20" font-weight="600">dsh-vox 插件</text>
+    <text x="480" y="150" fill="#979da6" font-size="14">设备网关 8098 + DSH 插件</text>
+    <rect x="386" y="170" width="188" height="26" rx="8" fill="#232326"/>
+    <text x="480" y="188" fill="#979da6" font-size="12">WS 设备通道 · 分块图片</text>
+    <rect x="386" y="204" width="188" height="26" rx="8" fill="#232326"/>
+    <text x="480" y="222" fill="#979da6" font-size="12">STT / TTS / 意图</text>
+    <rect x="386" y="238" width="188" height="26" rx="8" fill="#232326"/>
+    <text x="480" y="256" fill="#979da6" font-size="12">工作区 / 会话 / 任务 / 模型</text>
+
+    <!-- DSH -->
+    <rect x="700" y="96" width="220" height="168" rx="18" fill="#1b1b1c" stroke="#2c2c2e"/>
+    <text x="810" y="132" fill="#ebedf2" font-size="20" font-weight="600">DeepSeek Harness</text>
+    <text x="810" y="160" fill="#979da6" font-size="14">Agent · 工具 · 会话</text>
+    <rect x="730" y="180" width="160" height="28" rx="8" fill="#232326"/>
+    <text x="810" y="199" fill="#979da6" font-size="13">本机模型 / 语音服务</text>
+    <rect x="730" y="216" width="160" height="28" rx="8" fill="#232326"/>
+    <text x="810" y="235" fill="#979da6" font-size="13">Web GUI 3080</text>
+
+    <!-- 连接线 -->
+    <line x1="260" y1="180" x2="360" y2="180" stroke="#56575D" stroke-width="2"/>
+    <text x="310" y="168" fill="#61666b" font-size="12">WS 16kHz</text>
+    <line x1="600" y1="180" x2="700" y2="180" stroke="#56575D" stroke-width="2"/>
+    <text x="650" y="168" fill="#61666b" font-size="12">插件 API</text>
+  </g>
+</svg>

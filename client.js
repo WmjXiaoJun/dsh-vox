@@ -1,0 +1,136 @@
+// DSH 主界面：输入框下方常驻一行设备状态，点一下展开详情。
+window.__ModuleLoader__.load({
+  id: '@local/dsh-vox',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const NAMES = { idle: '待命', listening: '在听', thinking: '思考中', speaking: '说话中', error: '错误' };
+
+    function useDevice() {
+      const [state, setState] = React.useState(null);
+      const [err, setErr] = React.useState(null);
+      React.useEffect(() => {
+        let alive = true;
+        const tick = async () => {
+          try {
+            const r = await fetch('/device/state', { cache: 'no-store' });
+            const j = await r.json();
+            if (alive) {
+              setState(j);
+              setErr(null);
+            }
+          } catch (e) {
+            if (alive) setErr(e && e.message ? e.message : String(e));
+          }
+        };
+        tick();
+        const timer = setInterval(tick, 2000);
+        return () => {
+          alive = false;
+          clearInterval(timer);
+        };
+      }, []);
+      return { state, err };
+    }
+
+    function DeviceStatus() {
+      const { state, err } = useDevice();
+      const [open, setOpen] = React.useState(false);
+      const dev = state && state.devices && state.devices[0];
+      const on = !!(state && state.online);
+      const att = (state && state.attached) || {};
+      const voice = (state && state.voice) || {};
+      const chip = (dev && dev.chip) || (state && state.chip) || '芯片';
+
+      const label = err
+        ? '语音网关未响应'
+        : !state
+          ? '读取芯片状态…'
+          : on
+            ? chip + ' · ' + (NAMES[dev.state] || (dev && dev.state) || '在线')
+            : chip + ' 未连接';
+
+      const line = h(
+        'div',
+        {
+          onClick: () => setOpen((v) => !v),
+          title: '点开看设备详情',
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            cursor: 'pointer',
+            fontSize: 12,
+            lineHeight: '18px',
+            opacity: 0.85,
+            userSelect: 'none',
+          },
+        },
+        h('span', {
+          style: {
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            flex: 'none',
+            background: on ? '#4ade80' : '#9aa0a6',
+            boxShadow: on ? '0 0 8px #4ade8088' : 'none',
+          },
+        }),
+        h('span', { style: { fontWeight: 500 } }, label),
+        on && dev
+          ? h('span', { style: { opacity: 0.55 } }, '· ' + Math.round((dev.ageMs || 0) / 1000) + ' 秒前')
+          : null,
+        h('span', { style: { opacity: 0.45 } }, open ? '收起' : '详情'),
+      );
+
+      const row = (k, v) =>
+        h(
+          'div',
+          { style: { display: 'flex', justifyContent: 'space-between', gap: 12, padding: '2px 0' } },
+          h('span', { style: { opacity: 0.55 } }, k),
+          h('span', { style: { textAlign: 'right', wordBreak: 'break-all' } }, v || '—'),
+        );
+
+      const details = open
+        ? h(
+            'div',
+            {
+              style: {
+                marginTop: 6,
+                padding: '8px 10px',
+                borderRadius: 10,
+                border: '1px solid rgba(128,128,128,.28)',
+                fontSize: 12,
+                lineHeight: '18px',
+              },
+            },
+            dev ? row('芯片', chip + '（' + dev.id + '）') : null,
+            row('工作区', att.title),
+            row('会话', att.sessionId),
+            row('语音', (voice.stt ? '识别就绪' : '识别未就绪') + ' / ' + (voice.tts ? '播报就绪' : '播报未就绪')),
+            row('免提', state && state.handsFree ? '开' : '关'),
+            row(
+              '最近回执',
+              state && state.lastAck
+                ? state.lastAck.what + ' · ' + new Date(state.lastAck.at).toLocaleTimeString()
+                : '—',
+            ),
+          )
+        : null;
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column' } }, line, details);
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('conversation.composer.dock', () =>
+          ctx.slots.register(
+            { name: 'conversation.composer.dock', id: 'vox-device-status', order: 5 },
+            DeviceStatus,
+          ),
+        );
+      },
+    };
+  },
+});

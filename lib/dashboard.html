@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DSH 语音设备</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:#151517; color:#EBEEF2; font:14px/1.65 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; }
+  .wrap { max-width:760px; margin:0 auto; padding:30px 20px 60px; }
+  h1 { font-size:18px; margin:0 0 4px; letter-spacing:.2px; }
+  .sub { color:#979DA6; font-size:13px; }
+  .card { background:#1B1B1C; border:1px solid #2C2C2E; border-radius:14px; padding:16px 18px; margin:14px 0; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:5px 0; }
+  .k { color:#979DA6; flex:none; }
+  .v { font-weight:600; text-align:right; word-break:break-all; }
+  .badge { display:inline-block; padding:1px 9px; border-radius:999px; font-size:12px; background:#2C2C2E; }
+  .ok { background:#1d3a29; color:#8ee2a8; }
+  .busy { background:#3a3320; color:#e8d189; }
+  .off { background:#3a1f1f; color:#e89a9a; }
+  .muted { color:#979DA6; }
+  .dim { color:#61666B; font-size:12px; }
+  img { display:block; width:100%; border-radius:10px; border:1px solid #2C2C2E; background:#0c0c0d; }
+  code { background:#232325; padding:1px 6px; border-radius:6px; font-size:12px; }
+  .dot { width:8px; height:8px; border-radius:50%; display:inline-block; margin-right:8px; background:#61666B; }
+  .dot.on { background:#4ade80; box-shadow:0 0 10px #4ade8066; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1><span class="dot" id="dot"></span><span id="title">DSH 语音终端</span></h1>
+  <div class="sub" id="sub">读取中…</div>
+
+  <div class="card" id="devices"></div>
+
+  <div class="card">
+    <div class="row"><span class="k">工作区</span><span class="v" id="ws">—</span></div>
+    <div class="row"><span class="k">会话</span><span class="v" id="sess">—</span></div>
+    <div class="row"><span class="k">语音</span><span class="v" id="voice">—</span></div>
+    <div class="row"><span class="k">免提</span><span class="v" id="hf">—</span></div>
+    <div class="row"><span class="k">最近回执</span><span class="v" id="ack">—</span></div>
+  </div>
+
+  <div class="card">
+    <img id="shot" alt="设备屏幕预览" src="/device/preview.png">
+    <div class="dim" id="shotNote">屏幕预览（mock）</div>
+  </div>
+
+  <div class="dim">网关 <code id="gw">—</code> · 每 2 秒自动刷新 · <a href="/device/state" style="color:#8ab4ff">原始状态 JSON</a></div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const NAMES = { idle: "待命", listening: "在听", thinking: "思考中", speaking: "说话中", error: "错误" };
+
+  async function tick() {
+    try {
+      const r = await fetch("/device/state", { cache: "no-store" });
+      const s = await r.json();
+      const chip = s.chip || (s.devices && s.devices[0] && s.devices[0].chip) || "语音终端";
+      $("title").textContent = chip;
+      document.title = chip + " · DSH";
+      $("dot").className = "dot" + (s.online ? " on" : "");
+      $("sub").textContent = s.online ? (chip + " · 在线") : (chip + " · 未连接（芯片开机后会自动连接）");
+
+      const box = $("devices");
+      if (s.devices && s.devices.length) {
+        box.innerHTML = s.devices.map((d) => {
+          const name = NAMES[d.state] || d.state || "—";
+          const cls = d.state === "idle" ? "ok" : d.state === "error" ? "off" : "busy";
+          const age = Math.round((d.ageMs || 0) / 1000);
+          return '<div class="row"><span class="v" style="text-align:left">' + (d.chip || d.id) +
+            '</span><span><span class="badge ' + cls + '">' + name + "</span>" +
+            ' <span class="dim">' + age + " 秒前</span></span></div>";
+        }).join("");
+      } else {
+        box.innerHTML = '<div class="muted">还没有连接。芯片开机后会连到 <code>ws://' +
+          location.host + "/device/ws?dev=…</code></div>";
+      }
+
+      const a = s.attached || {};
+      $("ws").textContent = a.title || "—";
+      $("sess").textContent = a.sessionId || "—";
+      $("voice").textContent = s.voice
+        ? (s.voice.stt ? "识别就绪" : "识别未就绪") + " / " + (s.voice.tts ? "播报就绪" : "播报未就绪")
+        : "—";
+      $("hf").textContent = s.handsFree ? "开" : "关";
+      $("ack").textContent = s.lastAck
+        ? s.lastAck.what + " · " + new Date(s.lastAck.at).toLocaleTimeString()
+        : "—";
+      $("gw").textContent = location.origin;
+      $("shot").src = "/device/preview.png?t=" + Date.now();
+    } catch (e) {
+      $("sub").textContent = "网关未响应：" + e.message;
+    }
+  }
+  tick();
+  setInterval(tick, 2000);
+</script>
+</body>
+</html>
