@@ -1,195 +1,197 @@
-# dsh-vox · DSH 语音终端
+# dsh-vox · Voice Terminal for DeepSeek Harness
 
-> 让一颗 ESP32 语音芯片成为 [DeepSeek Harness](https://github.com/deepseek-ai) 的耳朵和嘴：按住说话、松手就答，还能用语音操控 DSH 的全部能力。
+> Turn an ESP32 voice chip into the ears and mouth of [DeepSeek Harness](https://github.com/deepseek-ai): hold to talk, release to hear the answer — and control everything DSH can do with your voice.
+
+**English** | [中文](README.zh.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6.svg)](LICENSE)
 [![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.2.3-111827.svg)](https://github.com/deepseek-ai)
-[![Platform](https://img.shields.io/badge/device-ESP32--C3-16a34a.svg)](#硬件)
+[![Platform](https://img.shields.io/badge/device-ESP32--C3-16a34a.svg)](#hardware)
 
-![设备三屏预览](docs/images/screens.png)
+![Device preview](docs/images/screens.png)
 
 ---
 
-## 这是什么
+## What it is
 
-`dsh-vox` 是一个 DeepSeek Harness 插件（Host 插件 + Web 客户端组件）。它把一台 ESP32 语音终端接进 DSH：
+`dsh-vox` is a DeepSeek Harness plugin (host plugin + web client widget). It connects an ESP32 voice terminal to DSH:
 
-- **语音对话**：按住 OK 说话 → 设备把 16 kHz PCM 推到插件 → 插件调 DSH 内置语音识别 → 把文字交给当前会话的 Agent → 回答边生成边合成语音、边回传播放；
-- **免提唤醒**：开启后设备持续上行，插件做能量分段并匹配唤醒词（`你好DSH` / `嗨DSH` / `你好大肥鱼` / `嗨大肥鱼`）；
-- **面板操作**：设备屏幕上是 DSH 的菜单树——工作区、会话、后台任务、定时计划，全部可以按键进入；
-- **DSH 全能力**：插件把 DSH 的工作区、会话、任务、定时计划、模型切换、串口、语音识别都暴露成工具，语音说一句就能调用；
-- **图片下发**：任何会话里上传的图片会被压成黑白点阵推给设备显示（彩色受芯片内存限制未启用）；
-- **主界面状态**：DSH 网页输入框下方常驻一行 `ESP32-C3 · 待命`，点开能看到工作区、会话、语音就绪状态。
+- **Voice conversation** — hold OK to talk; the device streams 16 kHz PCM to the plugin, the plugin runs DSH's speech-to-text, sends the text to the bound session's agent, and streams the reply back as synthesized speech while it is still being generated.
+- **Hands-free wake words** — when enabled the device streams continuously; the plugin segments audio by energy and matches wake words (`你好DSH`, `嗨DSH`, `你好大肥鱼`, `嗨大肥鱼`).
+- **On-device menu** — workspaces, sessions, background jobs and scheduled plans are all reachable from the device screen.
+- **Full DSH control** — the plugin exposes workspaces, sessions, jobs, schedules, model switching, serial console and speech as tools, so a sentence can drive them.
+- **Image push** — images uploaded in any session are compressed to a 1-bit bitmap and shown on the device (color is disabled due to chip memory).
+- **Status line** — a persistent `ESP32-C3 · idle` row under the DSH composer; click it for workspace, session, speech readiness and the last acknowledgement.
 
-## 架构
+## Architecture
 
-![架构图](docs/images/architecture.svg)
+![Architecture](docs/images/architecture.svg)
 
-链路很短：
+The path is short:
 
 ```
-麦克风 → ES8311 → ESP32-C3 → WebSocket(8098) → dsh-vox 插件 → DSH Agent → TTS → WebSocket → 喇叭
+microphone → ES8311 → ESP32-C3 → WebSocket (8098) → dsh-vox plugin → DSH agent → TTS → WebSocket → speaker
 ```
 
-插件本身不跑模型：语音识别、语音合成、对话都走 DSH 自己的服务；插件只负责协议、分段、状态机和设备 UI。
+The plugin runs no models of its own: recognition, synthesis and conversation all use DSH services. The plugin owns the protocol, segmentation, state machine and device UI.
 
-## 功能
+## Features
 
-| 功能 | 说明 |
+| Feature | Description |
 |---|---|
-| 按住说话 | OK 按下开始、松手结束；设备端自动重试控制帧，避免"发送失败" |
-| 语音问答 | 识别 → 会话 → 流式回答 → 边生成边合成语音 |
-| 免提唤醒 | 持续上行 + 能量分段 + 唤醒词匹配 |
-| 设备面板 | 工作区 / 会话 / 后台任务 / 定时计划，6 行一屏，长按翻页 |
-| 会话绑定 | 选中会话后设备就绑定过去，之后说话都进那个会话 |
-| 图片显示 | 会话里上传的图片自动压成 120×90 黑白点阵下发 |
-| 状态行 | 主界面输入框下显示芯片名、状态、最后活动时间 |
-| 语音工具 | `dsh_status`、`dsh_sessions`、`dsh_workspaces`、`dsh_jobs`、`dsh_schedules`、`dsh_model`、`device_say`、`device_serial` |
+| Push-to-talk | OK down starts capture, release ends it; the firmware retries control frames to avoid "send failed" |
+| Voice Q&A | Recognition → session → streaming reply → sentence-by-sentence speech |
+| Hands-free | Continuous uplink with energy segmentation and wake-word matching |
+| Device menu | Workspaces / sessions / jobs / schedules, six rows per page, long-press to page |
+| Session binding | Picking a session binds the device to it; later speech goes there |
+| Image display | Session images are compressed to a 120×90 1-bit bitmap and pushed |
+| Status line | Chip name, state and last-activity time under the composer |
+| Voice tools | `dsh_status`, `dsh_sessions`, `dsh_workspaces`, `dsh_jobs`, `dsh_schedules`, `dsh_model`, `device_say`, `device_serial` |
 
-## 主界面状态行
+## Status line
 
-![状态行](docs/images/status.png)
+![Status line](docs/images/status.png)
 
-输入框下方一行，绿点表示芯片在线；点一下展开工作区、会话、语音就绪情况、免提开关和最近回执时间。每 2 秒刷新。
+One row under the composer. A green dot means the chip is online. Click it to expand the workspace, session, speech readiness, hands-free state and the last acknowledgement time. Refreshes every 2 seconds.
 
-## 设备端
+## Device
 
-![设备面板](docs/images/device-panel.png)
+![Device panel](docs/images/device-panel.png)
 
-- 240×320 ST7789 屏，深色主题与 DSH 欢迎页一致；
-- 顶部是 DSH 鱼标 + 当前工作区；
-- 中间是待机鲸鱼动画（112×63 画布，显示时 2 倍放大）；
-- 长按 UP 打开面板，OK 进入/选择，长按 OK 返回/关闭；
-- 底部提示：`按住 OK 说话 · 长按 UP 面板`。
+- 240×320 ST7789 display, dark theme matching the DSH welcome screen;
+- DSH fish logo and the current workspace at the top;
+- The idle breaching-whale animation (112×63 canvas, scaled 2× when displayed);
+- Long-press UP opens the menu; OK enters/selects; long-press OK goes back/closes;
+- Bottom hint: `hold OK to talk · long-press UP for menu`.
 
-## 快速开始
+## Quick start
 
-### 1. 准备
+### 1. Requirements
 
-- 一台 ESP32-C3 语音终端（本项目固件为专用固件，未开源，见下文「关于固件」）；
-- 一个可用的 DeepSeek Harness 安装；
-- 设备与 DSH 主机在同一局域网。
+- An ESP32-C3 voice terminal (the reference firmware is proprietary and not part of this repository — see *About the firmware*);
+- A working DeepSeek Harness installation;
+- Device and DSH host on the same LAN.
 
-### 2. 安装插件
+### 2. Install the plugin
 
-把本仓库放到本机任意目录，然后在 DSH 的 **设置 → 插件** 里安装这个本地 bundle（它带有 `cordis.patch.yml` 和 `dsh.bundle` 声明），或者用插件管理器安装该目录。
+Place this repository anywhere on the host, then install it as a local bundle from **Settings → Plugins** in DSH (it ships `cordis.patch.yml` and a `dsh.bundle` manifest), or install the directory with the plugin manager.
 
-安装后在插件列表里会看到 **dsh-vox**，同时 DSH 网页输入框下方会出现状态行。
+After installation you will see **dsh-vox** in the plugin list and the status line under the DSH composer.
 
-### 3. 配置
+### 3. Configure
 
-插件默认在 `0.0.0.0:8098` 起设备网关（DSH 自带的 web 服务只绑 `127.0.0.1`，设备连不进来，所以单独起一个）。
+By default the plugin starts a device gateway on `0.0.0.0:8098` (DSH's own web server binds `127.0.0.1` only, so devices cannot reach it — hence the separate gateway).
 
-最少需要确认：
+Minimum configuration:
 
 ```yaml
-path: /device/ws        # 设备 WS 路径
-devicePort: 8098        # 设备网关端口
-token: ''               # 可选：设备共享密钥
+path: /device/ws        # device WebSocket path
+devicePort: 8098        # device gateway port
+token: ''               # optional shared secret
 voice:
-  mode: builtin         # 用 DSH 自带的 STT / TTS
-handsFree: true         # 免提
+  mode: builtin         # use DSH's built-in STT / TTS
+handsFree: true
 wakeWords:
   - 你好DSH
   - 嗨DSH
 ```
 
-### 4. 连接设备
+### 4. Connect the device
 
-设备固件里把网关地址配成：
+Point the device gateway at the host:
 
 ```
-ws://<DSH 主机局域网 IP>:8098/device/ws?dev=<设备名>
+ws://<host LAN IP>:8098/device/ws?dev=<device name>
 ```
 
-连上后 DSH 主界面状态行变绿，设备进入待命，鲸鱼开始跳。
+Once connected the status line turns green and the device idles with the whale animation.
 
-## 按键
+## Controls
 
-| 操作 | 行为 |
+| Action | Behavior |
 |---|---|
-| 按住 OK | 说话；松手后识别、回答、播报 |
-| 长按 UP | 打开面板（工作区 / 会话 / 任务 / 计划） |
-| 面板内 UP/DOWN 短按 | 移动选择 |
-| 面板内 UP/DOWN 长按 | 上一屏 / 下一页 |
-| 面板内 OK 短按 | 进入选中的项 |
-| 面板内长按 OK | 返回上一级 / 关闭面板 |
-| 图片显示时按 OK | 关闭图片，回到鲸鱼 |
+| Hold OK | Talk; release to recognize, answer and speak |
+| Long-press UP | Open the menu (workspaces / sessions / jobs / schedules) |
+| Menu UP/DOWN short | Move selection |
+| Menu UP/DOWN long | Previous / next page |
+| Menu OK short | Enter the selected item |
+| Menu long-press OK | Go back / close the menu |
+| OK while an image is shown | Dismiss the image and return to the whale |
 
-## 语音能力
+## Speech
 
-语音识别和合成使用 DSH 内置服务（`speechToText` / `textToSpeech`），插件只负责：
+Recognition and synthesis use DSH's built-in `speechToText` / `textToSpeech` services. The plugin only:
 
-- 16 kHz、16 位、单声道 PCM 收流；
-- 说话人松手后判定一句话结束；
-- 把识别文本交给绑定的会话；
-- 把回答按句子切分、逐句合成、按顺序回传设备；
-- 播报时按 OK 可以打断。
+- receives 16 kHz, 16-bit, mono PCM;
+- decides when an utterance ends on release;
+- passes the transcript to the bound session;
+- splits the reply into sentences, synthesizes each and streams them in order;
+- lets OK interrupt playback.
 
-## 关于图片
+## About images
 
-设备端内存只有十几 KB 可用，所以：
+The device has only a few tens of KB of free RAM, so:
 
-- 图片会压成 **120×90 1-bit 黑白点阵**（1350 字节）下发；
-- 显示时放大 2 倍，约 224×126；
-- 插件会拒绝在设备忙（说话/思考/录音）时推图，避免和 TTS 音频抢通道；
-- **彩色未启用**：彩色画布要多 7 KB，会把语音上行挤断（实测：彩色时采集堆剩 9.9 KB，音频断流；灰度时 26.8 KB，正常）。
+- images are compressed to a **120×90 1-bit bitmap** (1350 bytes) and pushed as chunks;
+- displayed at 2× scale, about 224×126;
+- the plugin refuses to push images while the device is busy (listening/thinking/speaking) to avoid competing with TTS audio;
+- **color is disabled**: an RGB565 canvas costs 7 KB more and starves the audio uplink (measured: 9.9 KB free heap and the uplink dies with color; 26.8 KB free heap and 324,800 bytes uploaded with grayscale).
 
-## 协议（设备 ↔ 插件）
+## Protocol (device ↔ plugin)
 
-文本帧 JSON：
+Text frames are JSON:
 
-| `t` | 方向 | 说明 |
+| `t` | Direction | Meaning |
 |---|---|---|
-| `hello` | 插件→设备 | 连接确认、能力、当前绑定 |
-| `state` | 插件→设备 | idle / listening / thinking / speaking / error |
-| `listen` | 设备→插件 | 开始录音 |
-| `eou` | 设备→插件 | 说完了 |
-| `tts` | 插件→设备 | 后面跟二进制 PCM 音频 |
-| `menu` / `pick` | 双向 | 面板列表与选择 |
-| `workspace` | 插件→设备 | 当前工作区 |
-| `hf` | 双向 | 免提开关 |
-| `image` | 插件→设备 | 分块图片像素 |
-| `ack` | 设备→插件 | 回执（如 image 已显示） |
+| `hello` | plugin → device | connection confirmation, capabilities, binding |
+| `state` | plugin → device | idle / listening / thinking / speaking / error |
+| `listen` | device → plugin | start recording |
+| `eou` | device → plugin | end of utterance |
+| `tts` | plugin → device | followed by binary PCM |
+| `menu` / `pick` | both | menu list and selection |
+| `workspace` | plugin → device | current workspace |
+| `hf` | both | hands-free toggle |
+| `image` | plugin → device | chunked image pixels |
+| `ack` | device → plugin | acknowledgement (e.g. image shown) |
 
-二进制帧：设备→插件为 PCM 上行，插件→设备为 TTS 音频或图片分块。
+Binary frames carry PCM uplink from the device and TTS audio or image chunks downlink.
 
-## 安全与隐私
+## Security and privacy
 
-- 语音数据只在本地局域网内传输，插件不向第三方发送音频；
-- 识别与合成使用你本机配置的 DSH 语音服务；
-- 可设置 `token`，设备连接时校验；
-- 插件会读取 DSH 的工作区、会话、任务、模型信息用于语音播报，不会上传。
+- Audio stays on the local LAN; the plugin sends it to no third party;
+- recognition and synthesis use the DSH speech services configured on your host;
+- an optional `token` authenticates devices;
+- the plugin reads workspaces, sessions, jobs and model information only to speak them back, and never uploads it.
 
-## 常见问题
+## FAQ
 
-**设备连不上？**
-确认 `devicePort` 没被占用、防火墙放行 8098、设备与主机同网段；DSH 的 3080 只绑本机，不能给设备用。
+**The device cannot connect.**
+Check that `devicePort` is free, the firewall allows 8098, and both hosts are on the same subnet. DSH's own 3080 binds localhost and cannot serve devices.
 
-**面板一直"读取中"？**
-旧固件在发送锁被占时会静默丢帧；插件侧会对 45 秒无数据的连接做健康检查，设备侧已加重试。
+**The menu sticks on "loading".**
+Older firmware silently dropped frames while the send lock was held. The plugin health-checks connections idle for 45 seconds, and the firmware now retries control frames.
 
-**说话没反应？**
-看主界面状态行是否显示"在听/思考中"；设备忙时插件会拒绝推图，但语音不受影响。
+**Speaking does nothing.**
+Watch the status line: it should show listening/thinking. The plugin only refuses image pushes while busy; speech is unaffected.
 
-**能显示彩色吗？**
-不能，见「关于图片」；这是芯片内存的硬约束。
+**Can it show color?**
+No — see *About images*. This is a hard memory constraint of the chip.
 
-## 关于固件
+## About the firmware
 
-本仓库只包含 DSH 插件。设备固件（ESP-IDF 5.5、LVGL 9、ST7789、ES8311）**暂不开源**；插件通过公开的 WebSocket 协议与固件通信，协议见上文，任何人都可以按协议实现自己的设备端。
+This repository contains the DSH plugin only. The device firmware (ESP-IDF 5.5, LVGL 9, ST7789, ES8311) is proprietary and not open source. The plugin talks to the firmware over the public WebSocket protocol above, so anyone can implement their own device side.
 
-## 目录
+## Layout
 
 ```
 .
-├── vox40.mjs            # 插件 Host 入口（协议、面板、工具、路由）
-├── client.js            # Web 客户端：主界面状态行
-├── lib/                 # 语音、控制、工作区、串口、唤醒等模块
-├── lib/dashboard.html   # /device 设备面板页
-├── locale/              # 中英文案
-├── docs/DETAIL.md       # 插件详情页文档
-└── cordis.patch.yml     # bundle 声明
+├── vox40.mjs            # host entry (protocol, menu, tools, routes)
+├── client.js            # web client: status line
+├── lib/                 # speech, control, workspaces, serial, wake modules
+├── lib/dashboard.html   # /device status page
+├── locale/              # zh / en strings
+├── docs/DETAIL.md       # plugin detail document
+└── cordis.patch.yml     # bundle manifest
 ```
 
 ## License
