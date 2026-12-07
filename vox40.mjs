@@ -173,6 +173,7 @@ class Connection {
     // 否则设备端可能永远停在上一屏。
     if (!force && this.state === s && !msg) return
     this.state = s
+    trace('state ' + s + (msg ? ' (' + msg + ')' : ''))
     this.send({ t: 'state', s, msg: msg || undefined })
   }
 
@@ -277,6 +278,7 @@ class Connection {
         armListenWatch()
         return
       case 'eou':
+        trace('eou listening=' + this.listening + ' pcm=' + this.pcmBytes + 'B')
         if (!this.listening) {
           this.send({ t: 'error', msg: 'not listening' })
           this.setState('idle', 'not listening', true)
@@ -683,6 +685,19 @@ export function apply(ctx, config = {}) {
     return chars.length > max ? chars.slice(0, max).join('') : clean
   }
 
+  // 会话/工作区标题里可能混着 HTML 注释、Markdown 标记，设备上看起来就是乱码。
+  // 统一去掉标签和符号、压平空白，再按码点截断。
+  function cleanTitle(value, max = 18) {
+    const t = String(value == null ? '' : value)
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/[`*#>|]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    const chars = Array.from(t)
+    return chars.length > max ? chars.slice(0, max).join('') + '…' : t
+  }
+
   async function listSchedules(limit = 50) {
     const svc = ctx.get('schedule')
     if (!svc || typeof svc.list !== 'function') return []
@@ -735,7 +750,7 @@ export function apply(ctx, config = {}) {
       title = '工作区'
       all = workspaces.map((w) => ({
         id: 'ws:' + w.id,
-        label: w.title,
+        label: cleanTitle(w.title),
         icon: 'dir',
         sub: w.sessions ? w.sessions + '会话' : '',
         cur: w.id === curWs,
@@ -753,7 +768,7 @@ export function apply(ctx, config = {}) {
       const pool = (inWs.length ? inWs : visible).slice(0, 12)
       all = pool.map((s) => ({
         id: 'sess:' + s.id,
-        label: sessionLabel(s),
+        label: cleanTitle(sessionLabel(s)),
         icon: 'list',
         sub: s.running ? '在跑' : (inWs.length ? '' : String(s.cwd || '').replace(/^.*[\\/]/, '')),
         cur: String(s.id) === String(curSess),
@@ -811,8 +826,11 @@ export function apply(ctx, config = {}) {
     if (Number.isInteger(msg.scroll) && msg.scroll !== 0) {
       conn.menuOffset = Math.max(0, (conn.menuOffset || 0) + msg.scroll * MENU_WINDOW)
     }
+    trace('menu page=' + (conn.menuPage || 0) + ' offset=' + (conn.menuOffset || 0))
     try {
-      conn.send(await buildMenu(conn))
+      const menu = await buildMenu(conn)
+      trace('menu ok page=' + menu.page + ' items=' + menu.items.length)
+      conn.send(menu)
     } catch (err) {
       // 任何一页构建失败都要回一帧，否则设备会一直停在"读取中…"。
       log('menu build failed: ' + (err && err.message ? err.message : err))
@@ -853,19 +871,26 @@ export function apply(ctx, config = {}) {
     if (kind === 'ws') {
       const target = listWorkspaces(ctx).find((w) => w.id === value)
       if (!target) { await speakDirect(conn, '这个工作区已经不在了。'); return }
-      const sessionId = activeSessionId(conn)
       try {
-        if (sessionId) await moveSessionTo(ctx, sessionId, target.path)
-        else deviceCwd.set(conn.devId, target.path)
+        // 选工作区 = 在该目录下开一个新会话并绑定，而不是把当前会话挪过去。
+        const id = await control.newSession(target.path)
+        deviceCwd.set(conn.devId, target.path)
+        deviceSessions.set(conn.devId, id)
+        await attach(id)
+        const now = new Date()
+        const pad = (n) => String(n).padStart(2, '0')
+        const title = '语音终端 · ' + (now.getMonth() + 1) + '-' + pad(now.getDate()) +
+          ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes())
+        control.rename(id, title).catch(() => {})
       } catch (err) {
-        log('panel switch failed: ' + (err && err.message ? err.message : err))
-        await speakDirect(conn, '切换失败。')
+        log('workspace new session failed: ' + (err && err.message ? err.message : err))
+        await speakDirect(conn, '新建会话失败。')
         return
       }
-      log('panel workspace -> ' + target.title)
+      log('panel workspace -> ' + cleanTitle(target.title) + ' (new session)')
+      for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
       conn.send({ t: 'workspace', id: target.id, title: target.title, path: target.path })
-      conn.menuOffset = undefined
-      conn.send(await buildMenu(conn))
+      conn.send({ t: 'panel', show: false })
       return
     }
 
@@ -925,6 +950,7 @@ export function apply(ctx, config = {}) {
 
   // ---- 一轮语音对话
   async function handleUtterance(conn, pcm) {
+    trace('utterance ' + pcm.length + 'B')
     if (pcm.length < PCM_RATE * 2 * 0.2) { conn.setState('idle', 'too short'); return }
     if (conn.turn && conn.turn.state === 'thinking') { conn.send({ t: 'error', msg: 'busy' }); return }
 
@@ -938,6 +964,7 @@ export function apply(ctx, config = {}) {
 
     const fail = (msg) => {
       conn.turn = null
+      trace('turn fail: ' + msg)
       conn.setState('error', msg)
     }
 
