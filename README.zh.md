@@ -77,6 +77,18 @@
 
 把本仓库放到本机任意目录，然后在 DSH 的 **设置 → 插件** 里安装这个本地 bundle（它带有 `cordis.patch.yml` 和 `dsh.bundle` 声明），或者用插件管理器安装该目录。
 
+也可以不克隆，直接从 release 安装：
+
+```bash
+# 跟随 main 最新提交
+dsh plugin add github:WmjXiaoJun/dsh-vox
+
+# 或者用 release 附件里的打包文件（版本固定）
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.8.0/dsh-vox-0.8.0.tgz
+```
+
+本插件**尚未发布到 npm registry**，请用上面两种形式之一（两者底层都走 pnpm，在 profile 里直接 `pnpm add <spec>` 效果相同）。
+
 安装后在插件列表里会看到 **dsh-vox**，同时 DSH 网页输入框下方会出现状态行。
 
 ### 3. 配置

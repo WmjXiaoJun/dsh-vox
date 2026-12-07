@@ -77,6 +77,18 @@ One row under the composer. A green dot means the chip is online. Click it to ex
 
 Place this repository anywhere on the host, then install it as a local bundle from **Settings → Plugins** in DSH (it ships `cordis.patch.yml` and a `dsh.bundle` manifest), or install the directory with the plugin manager.
 
+Or install without cloning, straight from the release:
+
+```bash
+# latest commit on main
+dsh plugin add github:WmjXiaoJun/dsh-vox
+
+# or the packaged tarball attached to the release
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.8.0/dsh-vox-0.8.0.tgz
+```
+
+The plugin is not published to the npm registry yet — use one of the two forms above (both resolve through pnpm, so a plain `pnpm add <spec>` in the profile works too).
+
 After installation you will see **dsh-vox** in the plugin list and the status line under the DSH composer.
 
 ### 3. Configure
