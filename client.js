@@ -1,6 +1,6 @@
 // DSH 主界面：输入框下方常驻一行设备状态，点一下展开详情。
 window.__ModuleLoader__.load({
-  id: '@local/dsh-vox',
+  id: 'dsh-vox',
   factory(require) {
     const React = require('react');
     const h = React.createElement;

@@ -1,6 +1,6 @@
 - insert:
     - id: dsh-vox
-      name: '@local/dsh-vox'
+      name: 'dsh-vox'
       config:
         # 设备通道路径与端口。端口必须自己监听 0.0.0.0：DSH 的 webServer 只绑 127.0.0.1，
         # 局域网里的设备连不到。
