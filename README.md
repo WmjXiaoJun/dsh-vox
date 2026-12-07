@@ -46,6 +46,7 @@ The plugin runs no models of its own: recognition, synthesis and conversation al
 | Session binding | Picking a session binds the device to it; later speech goes there |
 | Image display | Session images are compressed to a 120×90 1-bit bitmap and pushed |
 | Status line | Chip name, state and last-activity time under the composer |
+| Network ops | Change Wi-Fi, move the gateway address, open the provisioning hotspot and pull device diagnostics from the `/device` page — no reflash |
 | Voice tools | `dsh_status`, `dsh_sessions`, `dsh_workspaces`, `dsh_jobs`, `dsh_schedules`, `dsh_model`, `device_say`, `device_serial` |
 
 ## Status line
@@ -106,6 +107,20 @@ ws://<host LAN IP>:8098/device/ws?dev=<device name>
 
 Once connected the status line turns green and the device idles with the whale animation.
 
+## Network ops
+
+Open `http://<host>:8098/device` (the status page the gateway serves). Besides the device list it shows
+the device's SSID, IP, RSSI and the gateway it is pointed at, plus every local IPv4 the device could use.
+Two forms push configuration straight to the online device:
+
+- **Wi-Fi** — `POST /device/net/wifi` `{ssid, pass}`; the device stores it and reboots;
+- **Gateway** — `POST /device/net/gw` `{host, port}`; use it when the DSH host moves;
+- **Provisioning hotspot** — `POST /device/net/portal` `{on}` opens/closes the config AP;
+- **Diagnostics** — `POST /device/net/diag` asks the device to report its network state again.
+
+All four act on the first online device; add `"dev": "<device id>"` to target a specific one. The page
+also offers `POST /device/panel` with `{show: false}` to close the on-device menu from the browser.
+
 ## Controls
 
 | Action | Behavior |
@@ -126,6 +141,8 @@ Recognition and synthesis use DSH's built-in `speechToText` / `textToSpeech` ser
 - decides when an utterance ends on release;
 - passes the transcript to the bound session;
 - splits the reply into sentences, synthesizes each and streams them in order;
+- frames downlink PCM at ≤4 KB per WebSocket message — the firmware's receive buffer overflows (and
+  leaks heap on every reconnect) if a whole utterance arrives as one frame;
 - lets OK interrupt playback.
 
 ## About images
@@ -143,7 +160,7 @@ Text frames are JSON:
 
 | `t` | Direction | Meaning |
 |---|---|---|
-| `hello` | plugin → device | connection confirmation, capabilities, binding |
+| `hello` | plugin → device | connection confirmation, capabilities, binding; the device's `hello` may carry `ssid` / `ip` / `rssi` / `gw` / `port` |
 | `state` | plugin → device | idle / listening / thinking / speaking / error |
 | `listen` | device → plugin | start recording |
 | `eou` | device → plugin | end of utterance |
@@ -152,6 +169,10 @@ Text frames are JSON:
 | `workspace` | plugin → device | current workspace |
 | `hf` | both | hands-free toggle |
 | `image` | plugin → device | chunked image pixels |
+| `wifi` | plugin → device | new Wi-Fi credentials; the device stores them and reboots |
+| `gw` | plugin → device | gateway `host` / `port` override |
+| `portal` | plugin → device | open (`on: true`) or close the provisioning hotspot |
+| `diag` / `diag` | both | ask for network state / the device's report (same fields as `hello`) |
 | `ack` | device → plugin | acknowledgement (e.g. image shown) |
 
 Binary frames carry PCM uplink from the device and TTS audio or image chunks downlink.
@@ -176,6 +197,10 @@ Watch the status line: it should show listening/thinking. The plugin only refuse
 
 **Can it show color?**
 No — see *About images*. This is a hard memory constraint of the chip.
+
+**How do I move it to another Wi-Fi or another host?**
+Open `http://<host>:8098/device` and use the Wi-Fi / gateway forms — see *Network ops*. No reflash, no
+USB cable.
 
 ## About the firmware
 

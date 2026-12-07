@@ -82,6 +82,21 @@ DSH 的审批策略可能是 never（需要审批的动作直接拒绝）。语�
 panic/watchdog/boot loop、透传固件控制台命令。打开 COM 口会让 ESP32 的 DTR/RTS 翻转，
 等价于复位一次——这是 USB-Serial-JTAG 的硬件行为，工具说明里写明了。
 
+## 设备网络运维
+
+设备连上之后所有网络配置都能从网关推下去，不用重烧固件、不用插 USB：
+
+| 接口 | 作用 |
+| --- | --- |
+| `POST /device/net/wifi` `{ssid, pass}` | 下发 Wi-Fi，设备存下后重启 |
+| `POST /device/net/gw` `{host, port}` | 覆盖网关地址（DSH 主机换机/换 IP） |
+| `POST /device/net/portal` `{on}` | 开/关配网热点 |
+| `POST /device/net/diag` | 让设备重新上报网络状态 |
+| `POST /device/panel` `{show: false}` | 从浏览器关掉设备上的面板 |
+
+默认作用在第一个在线设备，带 `"dev": "<设备 id>"` 指定设备。`GET /device/state` 里的
+`devices[].net` / `diag` 是设备 `hello` / `diag` 上报的 SSID、IP、RSSI、网关，`hosts` 是本机所有 IPv4。
+
 ## 调试入口
 
 - `runtime.log`：插件目录下，记录启动、监听、连接、错误。DSH 的 stdout 常常看不到。
