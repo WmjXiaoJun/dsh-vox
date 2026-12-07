@@ -12,15 +12,24 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         let alive = true;
         const tick = async () => {
-          try {
-            const r = await fetch('/device/state', { cache: 'no-store' });
-            const j = await r.json();
-            if (alive) {
-              setState(j);
-              setErr(null);
+          // 插件自带的 :8098 端口最稳；插件热重载后 webServer 的挂载可能丢失，
+          // 同源 /device/state 会 404，状态条就误报"语音网关未响应"。
+          const plugin = 'http://' + (location.hostname || '127.0.0.1') + ':8098';
+          for (const base of [plugin, '']) {
+            try {
+              const r = await fetch(base + '/device/state', { cache: 'no-store' });
+              if (!r.ok) throw new Error('HTTP ' + r.status);
+              const j = await r.json();
+              if (alive) {
+                setState(j);
+                setErr(null);
+              }
+              return;
+            } catch (e) {
+              if (base === '') {
+                if (alive) setErr(e && e.message ? e.message : String(e));
+              }
             }
-          } catch (e) {
-            if (alive) setErr(e && e.message ? e.message : String(e));
           }
         };
         tick();

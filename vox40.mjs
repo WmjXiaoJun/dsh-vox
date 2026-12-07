@@ -78,7 +78,13 @@ const VOICE_PROMPT = [
 
 function json(res, code, obj) {
   const body = JSON.stringify(obj)
-  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(body) })
+  res.writeHead(code, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
+    // 主界面状态条直接请求 :8098（webServer 的挂载在插件热重载后会丢），
+    // 跨源读取需要 CORS。
+    'access-control-allow-origin': '*',
+  })
   res.end(body)
 }
 
@@ -1773,7 +1779,11 @@ export function apply(ctx, config = {}) {
       if (guardHttp(req, res, url)) return
       try {
         const html = readFileSync(dashFile, 'utf8')
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'access-control-allow-origin': '*',
+        })
         res.end(html)
       } catch {
         json(res, 500, { ok: false, error: 'dashboard missing' })
@@ -1814,7 +1824,12 @@ export function apply(ctx, config = {}) {
         try {
           const file = join(dirname(fileURLToPath(import.meta.url)), 'tools', 'mock_all.png')
           const buf = readFileSync(file)
-          res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store', 'content-length': buf.length })
+          res.writeHead(200, {
+            'content-type': 'image/png',
+            'cache-control': 'no-store',
+            'content-length': buf.length,
+            'access-control-allow-origin': '*',
+          })
           res.end(buf)
         } catch {
           json(res, 404, { ok: false, error: 'preview not found' })
