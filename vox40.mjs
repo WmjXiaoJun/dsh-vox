@@ -692,6 +692,7 @@ export function apply(ctx, config = {}) {
       .replace(/<!--[\s\S]*?-->/g, ' ')
       .replace(/<[^>]*>/g, ' ')
       .replace(/[`*#>|]/g, ' ')
+      .replace(/[\u{10000}-\u{10FFFF}]/gu, '')   // 设备字体没有 emoji，留着只会显示方框
       .replace(/\s+/g, ' ')
       .trim()
     const chars = Array.from(t)
