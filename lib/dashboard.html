@@ -25,6 +25,13 @@
   code { background:#232325; padding:1px 6px; border-radius:6px; font-size:12px; }
   .dot { width:8px; height:8px; border-radius:50%; display:inline-block; margin-right:8px; background:#61666B; }
   .dot.on { background:#4ade80; box-shadow:0 0 10px #4ade8066; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  .form { display:flex; flex-direction:column; gap:8px; }
+  .form input { background:#121214; border:1px solid #2C2C2E; color:#EBEEF2; border-radius:8px; padding:8px 10px; font-size:13px; }
+  .form button, button.ghost { background:#2C2C2E; color:#EBEEF2; border:0; border-radius:8px; padding:8px 12px; font-size:13px; cursor:pointer; font-family:inherit; }
+  .form button:hover, button.ghost:hover { background:#3a3a3d; }
+  #msg { margin-top:8px; min-height:16px; }
+  @media (max-width:560px) { .grid2 { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -33,6 +40,31 @@
   <div class="sub" id="sub">读取中…</div>
 
   <div class="card" id="devices"></div>
+
+  <div class="card">
+    <div class="row"><span class="k">设备网络</span><span class="v" id="netinfo">—</span></div>
+    <div class="row"><span class="k">本机地址</span><span class="v" id="hosts">—</span></div>
+    <div class="row"><span class="k">配网热点</span><span class="v" id="apinfo">—</span></div>
+    <div class="grid2" style="margin-top:10px">
+      <form class="form" id="wifiForm">
+        <div class="dim">换 Wi-Fi（下发后设备会重启）</div>
+        <input name="ssid" placeholder="SSID" required maxlength="32">
+        <input name="pass" type="password" placeholder="密码" maxlength="64">
+        <button type="submit">下发 Wi-Fi</button>
+      </form>
+      <form class="form" id="gwForm">
+        <div class="dim">网关地址（换电脑时改这里）</div>
+        <input name="host" placeholder="192.168.43.123" required maxlength="63">
+        <input name="port" placeholder="8098" value="8098">
+        <button type="submit">下发网关</button>
+      </form>
+    </div>
+    <div class="row" style="margin-top:10px"><span class="k">配网 / 诊断</span><span class="v">
+      <button class="ghost" id="portalBtn" type="button">开配网热点</button>
+      <button class="ghost" id="diagBtn" type="button">刷新诊断</button>
+    </span></div>
+    <div class="dim" id="msg"></div>
+  </div>
 
   <div class="card">
     <div class="row"><span class="k">工作区</span><span class="v" id="ws">—</span></div>
@@ -78,6 +110,18 @@
           location.host + "/device/ws?dev=…</code></div>";
       }
 
+      const d0 = (s.devices && s.devices[0]) || null;
+      if (d0 && d0.net) {
+        const n = d0.net;
+        $("netinfo").textContent = (n.ssid || "?") + " · " + (n.ip || "?") +
+          (n.gw ? " → " + n.gw + ":" + (n.port || 8098) : "") +
+          (n.rssi ? " · " + n.rssi + " dBm" : "");
+      } else {
+        $("netinfo").textContent = "—";
+      }
+      $("apinfo").textContent = d0 && d0.diag ? (d0.diag.portal ? "开 · " + (d0.diag.ap || "") : "关") : (d0 ? "关" : "—");
+      $("hosts").textContent = (s.hosts || []).map((h) => h.address).join(" / ") || "—";
+
       const a = s.attached || {};
       $("ws").textContent = a.title || "—";
       $("sess").textContent = a.sessionId || "—";
@@ -96,6 +140,52 @@
   }
   tick();
   setInterval(tick, 2000);
+
+  async function post(path, body) {
+    const r = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    return r.json();
+  }
+  const say = (t) => { $("msg").textContent = t; };
+
+  $("wifiForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    say("下发中…");
+    try {
+      const r = await post("/device/net/wifi", { ssid: f.get("ssid"), pass: f.get("pass") });
+      say(r.ok ? "已下发，设备正在重启（约 15 秒）" : "失败：" + (r.error || "unknown"));
+    } catch (err) { say("失败：" + err.message); }
+  });
+
+  $("gwForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    say("下发中…");
+    try {
+      const r = await post("/device/net/gw", { host: f.get("host"), port: Number(f.get("port")) || 8098 });
+      say(r.ok ? "网关已下发，设备正在重连" : "失败：" + (r.error || "unknown"));
+    } catch (err) { say("失败：" + err.message); }
+  });
+
+  $("portalBtn").addEventListener("click", async () => {
+    say("开启中…");
+    try {
+      const r = await post("/device/net/portal", { on: true });
+      say(r.ok ? "热点已开启：手机连 DSH-C3-XXXX 后打开 192.168.4.1" : "失败：" + (r.error || "unknown"));
+    } catch (err) { say("失败：" + err.message); }
+  });
+
+  $("diagBtn").addEventListener("click", async () => {
+    say("拉取诊断…");
+    try {
+      const r = await post("/device/net/diag", {});
+      say(r.ok ? "已请求，2 秒内刷新" : "失败：" + (r.error || "unknown"));
+    } catch (err) { say("失败：" + err.message); }
+  });
 </script>
 </body>
 </html>

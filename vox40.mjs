@@ -11,6 +11,7 @@ import { appendFileSync, readFileSync, watch, openSync, readSync, closeSync } fr
 import { spawn } from 'node:child_process'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { networkInterfaces } from 'node:os'
 
 import {
   handshake, Decoder, encodeText, encodeBinary, encodeClose, encodePong,
@@ -81,6 +82,18 @@ function json(res, code, obj) {
   res.end(body)
 }
 
+// 本机各个网卡的 IPv4，面板里直接给设备该连的 ws:// 地址。
+function localHosts() {
+  const out = []
+  const ifs = networkInterfaces()
+  for (const [name, list] of Object.entries(ifs)) {
+    for (const a of list || []) {
+      if (a.family === 'IPv4' && !a.internal) out.push({ name, address: a.address })
+    }
+  }
+  return out
+}
+
 function readBody(req, limit = 1 << 20) {
   return new Promise((resolve, reject) => {
     let size = 0
@@ -117,6 +130,9 @@ class Connection {
     this.heartbeat = null
     this.hf = false
     this.wakeUntil = 0
+    // 设备 hello / diag 上报的网络信息，面板用来显示和排障。
+    this.net = null
+    this.diag = null
     // 面板状态：网关维护页码和翻屏位置，设备只发"翻页/翻屏/选中"。
     this.menuPage = 0
     this.menuOffset = undefined
@@ -134,12 +150,22 @@ class Connection {
 
   sendPcm(buf) {
     if (this.closed || !buf || !buf.length) return
-    try { this.socket.write(encodeBinary(buf)) } catch { this.closed = true }
+    try {
+      // 设备侧 WS 接收缓冲有限：单帧最多 4 KB（2000 个 16-bit 采样，125 ms）。
+      // 之前整段 TTS 一次性发，超过 8 KB 就触发设备"接收缓冲溢出"断链，
+      // 每次重连还会漏掉一块堆，几轮之后设备卡死。
+      const MAX_FRAME = 4000
+      for (let off = 0; off < buf.length; off += MAX_FRAME) {
+        this.socket.write(encodeBinary(buf.subarray(off, Math.min(buf.length, off + MAX_FRAME))))
+      }
+    } catch { this.closed = true }
   }
 
-  setState(s, msg) {
+  setState(s, msg, force = false) {
     // 逐句合成会反复调用；同状态不重复下发，否则设备状态机会被刷爆。
-    if (this.state === s && !msg) return
+    // force 用于设备重连/异常兜底：即使网关内部状态没变，也要把真实状态补发一次，
+    // 否则设备端可能永远停在上一屏。
+    if (!force && this.state === s && !msg) return
     this.state = s
     this.send({ t: 'state', s, msg: msg || undefined })
   }
@@ -179,6 +205,14 @@ class Connection {
     switch (msg.t) {
       case 'hello':
         o.log('hello from ' + this.devId + ' fw=' + (msg.fw || '?'))
+        this.net = {
+          ssid: msg.ssid || '',
+          ip: msg.ip || '',
+          rssi: Number(msg.rssi) || 0,
+          gw: msg.gw || '',
+          port: Number(msg.port) || 0,
+          fw: msg.fw || null,
+        }
         // 同一台设备重连时把旧连接踢掉：否则状态里会出现一串同名设备，
         // 推送也会打到已经断掉的 socket 上。
         for (const c of [...o.connections]) {
@@ -190,7 +224,7 @@ class Connection {
         this.hf = !!o.conf.handsFree
         // 重连后补一次状态：设备掉线期间网关可能已经跑完回合，
         // 不补的话 UI 会一直停在"思考中"。
-        if (!this.turn) this.setState('idle')
+        if (!this.turn) this.setState('idle', undefined, true)
         o.sendWorkspace(this)
         this.send({
           t: 'hello', ok: true, dev: this.devId, fw: msg.fw || null,
@@ -202,6 +236,13 @@ class Connection {
         return
       case 'ack':
         o.noteAck(this.devId, msg.what)
+        return
+      case 'diag':
+        this.diag = msg
+        if (msg.ssid || msg.ip) {
+          this.net = { ...(this.net || {}), ssid: msg.ssid || '', ip: msg.ip || '', rssi: Number(msg.rssi) || 0, gw: msg.gw || '', port: Number(msg.port) || 0 }
+        }
+        o.log('diag from ' + this.devId + ': ' + (msg.ssid || '?') + ' ' + (msg.ip || '?'))
         return
       case 'listen':
         this.segmenter.reset()
@@ -230,7 +271,11 @@ class Connection {
         armListenWatch()
         return
       case 'eou':
-        if (!this.listening) { this.send({ t: 'error', msg: 'not listening' }); return }
+        if (!this.listening) {
+          this.send({ t: 'error', msg: 'not listening' })
+          this.setState('idle', 'not listening', true)
+          return
+        }
         this.listening = false
         if (!o.voiceReady().stt) {
           this.send({ t: 'error', msg: '语音识别未就绪' })
@@ -517,9 +562,26 @@ export function apply(ctx, config = {}) {
   async function ensureDeviceSession(devId) {
     const known = deviceSessions.get(devId)
     if (known) return known
+    // 先复用上一轮 DSH 里的语音会话：以前每次重启插件都新建一个会话，
+    // 会话列表里就堆出一串"未命名"。
+    try {
+      const recent = await control.sessions(50)
+      const reuse = recent.find((s) => /^语音终端/.test(String(s.title || '')))
+      if (reuse && reuse.id) {
+        deviceSessions.set(devId, reuse.id)
+        log('reuse voice session for ' + devId + ': ' + reuse.id)
+        return reuse.id
+      }
+    } catch (err) {
+      log('voice session lookup failed: ' + (err && err.message ? err.message : err))
+    }
     const id = await control.newSession(deviceCwd.get(devId) || conf.cwd || undefined)
     deviceSessions.set(devId, id)
-    log('device session for ' + devId + ': ' + id)
+    const now = new Date()
+    const pad = (n) => String(n).padStart(2, '0')
+    const title = '语音终端 · ' + (now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes())
+    try { await control.rename(id, title) } catch (err) { log('rename voice session failed: ' + (err && err.message ? err.message : err)) }
+    log('device session for ' + devId + ': ' + id + ' (' + title + ')')
     return id
   }
 
@@ -592,6 +654,29 @@ export function apply(ctx, config = {}) {
   const MENU_WINDOW = 5   // 5 条内容 + 1 条合并的"下一页/返回"行，正好 6 行
   const MENU_PAGES = { 'nav:ws': 1, 'nav:sess': 2, 'nav:jobs': 3, 'nav:sch': 4 }
 
+  // 会话没有标题时给个能区分的时间标签，面板里不会出现一屏"未命名"。
+  function sessionLabel(s) {
+    const t = String((s && s.title) || '').trim()
+    if (t) return t
+    const at = s && s.updatedAt ? new Date(s.updatedAt) : null
+    if (!at || Number.isNaN(at.getTime())) return '未命名会话'
+    const pad = (n) => String(n).padStart(2, '0')
+    const now = new Date()
+    return at.toDateString() === now.toDateString()
+      ? '未命名 · ' + pad(at.getHours()) + ':' + pad(at.getMinutes())
+      : '未命名 · ' + (at.getMonth() + 1) + '-' + pad(at.getDate())
+  }
+
+  // 设备端按字节截断可能切断多字节字符；按码点裁剪，并去掉控制字符和
+  // 落单的 UTF-16 代理项（JSON 里会变成非法 UTF-8，LVGL 文本渲染会异常）。
+  function clipText(value, max) {
+    const clean = String(value == null ? '' : value)
+      .replace(/[\u0000-\u001f\u007f]/g, ' ')
+      .replace(/[\uD800-\uDFFF]/g, '')
+    const chars = Array.from(clean)
+    return chars.length > max ? chars.slice(0, max).join('') : clean
+  }
+
   async function listSchedules(limit = 50) {
     const svc = ctx.get('schedule')
     if (!svc || typeof svc.list !== 'function') return []
@@ -631,7 +716,7 @@ export function apply(ctx, config = {}) {
         t: 'menu', page: 0, title: 'DSH', hint: 'OK进入 · 长按返回', sel: 0,
         items: [
           { id: 'nav:ws', label: '工作区', sub: workspaces.length + '个', icon: 'dir' },
-          { id: 'nav:sess', label: '会话', sub: sessions.length + '个', icon: 'list' },
+          { id: 'nav:sess', label: '会话', sub: sessions.filter((s) => !s.blank).length + '个', icon: 'list' },
           { id: 'nav:jobs', label: '后台任务', sub: jobs.length + '个', icon: 'play' },
           { id: 'nav:sch', label: '定时计划', sub: schedules.length + '个', icon: 'refresh' },
         ],
@@ -651,13 +736,20 @@ export function apply(ctx, config = {}) {
       }))
     } else if (page === 2) {
       title = '会话'
-      const sessions = await control.sessions(20)
+      const sessions = await control.sessions(30)
       const curSess = attached ? String(attached.sessionId) : (deviceSessions.get(conn.devId) || null)
-      all = sessions.map((s) => ({
+      // 空会话（没输入过内容）不显示；优先只显示当前工作区的会话，
+      // 否则 10 个工作区的会话堆在一起，面板上很难挑。
+      const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+      const wsCwd = norm(info.cwd || deviceCwd.get(conn.devId) || conf.cwd || '')
+      const visible = sessions.filter((s) => !s.blank)
+      const inWs = wsCwd ? visible.filter((s) => norm(s.cwd) === wsCwd) : []
+      const pool = (inWs.length ? inWs : visible).slice(0, 12)
+      all = pool.map((s) => ({
         id: 'sess:' + s.id,
-        label: s.title || '未命名',
+        label: sessionLabel(s),
         icon: 'list',
-        sub: s.running ? '在跑' : '',
+        sub: s.running ? '在跑' : (inWs.length ? '' : String(s.cwd || '').replace(/^.*[\\/]/, '')),
         cur: String(s.id) === String(curSess),
       }))
     } else if (page === 3) {
@@ -695,7 +787,13 @@ export function apply(ctx, config = {}) {
       title: title + (total ? ' ' + (conn.menuOffset + 1) + '-' + Math.min(conn.menuOffset + MENU_WINDOW, total) + '/' + total : ' 0'),
       hint: 'OK确认 · 长按返回',
       sel,
-      items: rows.map(({ id, label, sub, cur, icon }) => ({ id, label: String(label).slice(0, 16), sub: String(sub || ''), cur: !!cur, icon: icon || '' })),
+      items: rows.map(({ id, label, sub, cur, icon }) => ({
+        id,
+        label: clipText(label, 16),
+        sub: clipText(sub, 24),
+        cur: !!cur,
+        icon: icon || '',
+      })),
     }
   }
 
@@ -707,7 +805,16 @@ export function apply(ctx, config = {}) {
     if (Number.isInteger(msg.scroll) && msg.scroll !== 0) {
       conn.menuOffset = Math.max(0, (conn.menuOffset || 0) + msg.scroll * MENU_WINDOW)
     }
-    conn.send(await buildMenu(conn))
+    try {
+      conn.send(await buildMenu(conn))
+    } catch (err) {
+      // 任何一页构建失败都要回一帧，否则设备会一直停在"读取中…"。
+      log('menu build failed: ' + (err && err.message ? err.message : err))
+      conn.send({
+        t: 'menu', page: conn.menuPage || 0, title: '面板', hint: '读取失败 · 长按返回', sel: 0,
+        items: [{ id: 'nav:home', label: '返回', sub: '', cur: false, icon: 'left' }],
+      })
+    }
   }
 
   async function handlePick(conn, id) {
@@ -1515,6 +1622,16 @@ export function apply(ctx, config = {}) {
   }
 
   function registerRoutes(web) {
+    // 面板下发的网络操作作用在"当前在线设备"；多设备时可用 dev 指定。
+    const netConn = (body) => {
+      const id = body && body.dev ? String(body.dev) : ''
+      const list = [...connections].filter((c) => !c.closed)
+      return (id ? list.find((c) => c.devId === id) : list[0]) || null
+    }
+    const readJson = async (req) => {
+      try { return JSON.parse(await readBody(req)) } catch { return null }
+    }
+
     disposers.push(web.registerUpgrade({
       path: conf.path,
       auth: 'anonymous',
@@ -1557,14 +1674,95 @@ export function apply(ctx, config = {}) {
           name: 'vox',
           build: '0.1.0',
           online: connections.size,
-          devices: [...connections].map((c) => ({ id: c.devId, chip: chipOf(c.devId), state: c.state, hf: !!c.hf, ageMs: Date.now() - c.lastSeen })),
+          devices: [...connections].map((c) => ({
+            id: c.devId,
+            chip: chipOf(c.devId),
+            state: c.state,
+            hf: !!c.hf,
+            ageMs: Date.now() - c.lastSeen,
+            net: c.net,
+            diag: c.diag,
+          })),
           chip: lastChip,
+          hosts: localHosts(),
+          devicePort: conf.devicePort,
+          wsPath: conf.path,
           attached: attachedInfo(),
           voice: voiceStatus(),
           handsFree: !!conf.handsFree,
           wakeWords: conf.wakeWords,
           lastAck,
         })
+      },
+    }))
+
+    // ---- 设备网络运维：换 Wi-Fi / 换网关 / 开配网热点 / 拉诊断
+    disposers.push(web.register({
+      kind: 'exact',
+      path: '/device/net/wifi',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost')
+        if (guardHttp(req, res, url)) return
+        const body = await readJson(req)
+        if (!body) return json(res, 400, { ok: false, error: 'bad json' })
+        const ssid = String(body.ssid || '').trim()
+        if (!ssid) return json(res, 400, { ok: false, error: 'ssid required' })
+        const conn = netConn(body)
+        if (!conn) return json(res, 409, { ok: false, error: 'device offline' })
+        conn.send({ t: 'wifi', ssid, pass: String(body.pass || '') })
+        log('push wifi to ' + conn.devId + ': ' + ssid)
+        json(res, 200, { ok: true, dev: conn.devId })
+      },
+    }))
+
+    disposers.push(web.register({
+      kind: 'exact',
+      path: '/device/net/gw',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost')
+        if (guardHttp(req, res, url)) return
+        const body = await readJson(req)
+        if (!body) return json(res, 400, { ok: false, error: 'bad json' })
+        const host = String(body.host || '').trim()
+        if (!host) return json(res, 400, { ok: false, error: 'host required' })
+        const port = Number(body.port) || conf.devicePort
+        const conn = netConn(body)
+        if (!conn) return json(res, 409, { ok: false, error: 'device offline' })
+        conn.send({ t: 'gw', host, port })
+        log('push gw to ' + conn.devId + ': ' + host + ':' + port)
+        json(res, 200, { ok: true, dev: conn.devId, host, port })
+      },
+    }))
+
+    disposers.push(web.register({
+      kind: 'exact',
+      path: '/device/net/portal',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost')
+        if (guardHttp(req, res, url)) return
+        const body = (await readJson(req)) || {}
+        const conn = netConn(body)
+        if (!conn) return json(res, 409, { ok: false, error: 'device offline' })
+        conn.send({ t: 'portal', on: body.on !== false })
+        json(res, 200, { ok: true, dev: conn.devId, on: body.on !== false })
+      },
+    }))
+
+    disposers.push(web.register({
+      kind: 'exact',
+      path: '/device/net/diag',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost')
+        if (guardHttp(req, res, url)) return
+        const body = (await readJson(req)) || {}
+        const conn = netConn(body)
+        if (!conn) return json(res, 409, { ok: false, error: 'device offline' })
+        conn.send({ t: 'diag' })
+        json(res, 200, { ok: true, dev: conn.devId })
       },
     }))
 
@@ -1707,11 +1905,20 @@ export function apply(ctx, config = {}) {
         }
         const targets = [...connections]
         if (!targets.length) { json(res, 409, { ok: false, error: 'no device online' }); return }
-        const page = body.page === 1 ? 1 : 0
+        if (body.close) {
+          for (const c of targets) c.send({ t: 'panel', show: false })
+          json(res, 200, { ok: true, closed: targets.length })
+          return
+        }
+        const page = [0, 1, 2, 3, 4].includes(body.page) ? body.page : 0
         for (const c of targets) {
           c.menuPage = page
           c.menuOffset = undefined
-          c.send(await buildMenu(c))
+          const msg = await buildMenu(c)
+          // 设备只有收到 show:true 才会真正打开面板；按键路径由设备本地打开，
+          // HTTP 这条路径要显式带上。
+          msg.show = true
+          c.send(msg)
         }
         json(res, 200, { ok: true, page, sent: targets.length })
       },
