@@ -131,7 +131,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'uiSession'],
       apply(ctx) {
         ctx.slots.inject('conversation.composer.dock', () =>
           ctx.slots.register(
@@ -139,6 +139,31 @@ window.__ModuleLoader__.load({
             DeviceStatus,
           ),
         );
+        // 把网页端"当前打开的会话"同步给语音插件：之后对着设备说话，
+        // 直接进入网页里正在看的那个对话，而不是另开一个语音会话。
+        try {
+          const cur = ctx.uiSession && ctx.uiSession.current;
+          if (cur) {
+            const base = 'http://' + (location.hostname || '127.0.0.1') + ':8098';
+            let last = null;
+            const push = () => {
+              const id = cur.value && cur.value.key;
+              const sid = id ? String(id) : '';
+              if (sid === last) return;
+              last = sid;
+              fetch(base + '/device/active', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionId: sid }),
+              }).catch(() => {});
+            };
+            push();
+            const off = cur.subscribe(push);
+            if (typeof ctx.effect === 'function') ctx.effect(() => off);
+          }
+        } catch (e) {
+          // 客户端服务不可用（旧版 DSH）时静默降级，不影响状态条。
+        }
       },
     };
   },

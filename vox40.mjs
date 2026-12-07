@@ -307,7 +307,11 @@ class Connection {
         o.handleMenu(this, msg).catch((err) => o.log('menu failed: ' + (err && err.message ? err.message : err)))
         return
       case 'pick':
+        trace('pick ' + msg.id)
         o.handlePick(this, msg.id).catch((err) => o.log('pick failed: ' + (err && err.message ? err.message : err)))
+        return
+      case 'new':
+        o.newVoiceSession(this).catch((err) => o.log('new session failed: ' + (err && err.message ? err.message : err)))
         return
       default:
         this.send({ t: 'error', msg: 'unknown frame: ' + msg.t })
@@ -563,6 +567,8 @@ export function apply(ctx, config = {}) {
       title = map.get(String(sessionId)) || ''
     } catch {}
     attached = { sessionId: String(sessionId), title: title || String(sessionId), since: Date.now() }
+    // 显式绑定（设备选中/工具 switch）记一次"设备选择"，和网页端当前会话比时间戳。
+    deviceChoice = { sessionId: String(sessionId), at: Date.now() }
     log('attached -> ' + sessionId + (title ? ' (' + title + ')' : ''))
     return attachedInfo()
   }
@@ -593,13 +599,38 @@ export function apply(ctx, config = {}) {
     return id
   }
 
+  // 网页端当前打开的会话（客户端插件上报）：优先级高于设备自己的选择，
+  // 让"对着设备说话"直接落进网页里正在看的那个会话。
+  let webActive = null       // { sessionId, at }
+  let deviceChoice = null    // { sessionId, at }
+
+  function currentVoiceSession(devId) {
+    // 归档的会话不再作为目标，回退到下一个候选。
+    const hidden = control.archivedIds()
+    const ok = (id) => (id && !hidden.has(String(id)) ? id : null)
+    if (webActive && (!deviceChoice || webActive.at >= deviceChoice.at)) {
+      const id = ok(webActive.sessionId)
+      if (id) return id
+    }
+    if (deviceChoice) {
+      const id = ok(deviceChoice.sessionId)
+      if (id) return id
+    }
+    const att = ok(attached ? attached.sessionId : null)
+    if (att) return att
+    const dev = ok(deviceSessions.get(devId) || null)
+    if (dev) return dev
+    return null
+  }
+
   async function targetSession(devId) {
-    if (attached) return attached.sessionId
+    const cur = currentVoiceSession(devId)
+    if (cur) return cur
     return ensureDeviceSession(devId)
   }
 
-  // 当前语音会话：投送的那个，否则是设备专用会话（可能还没建）。
-  const activeSessionId = (conn) => (attached ? attached.sessionId : deviceSessions.get(conn.devId) || null)
+  // 当前语音会话：网页端当前会话 > 设备最近选择 > 投送会话 > 设备专用会话。
+  const activeSessionId = (conn) => currentVoiceSession(conn.devId)
 
   function isVoiceSession(sessionId) {
     if (!sessionId) return false
@@ -660,7 +691,7 @@ export function apply(ctx, config = {}) {
 
   // ---- 设备面板：首页 + 子页。网关维护页码/窗口/当前项，设备只显示和回传 id。
   const MENU_WINDOW = 5   // 5 条内容 + 1 条合并的"下一页/返回"行，正好 6 行
-  const MENU_PAGES = { 'nav:ws': 1, 'nav:sess': 2, 'nav:jobs': 3, 'nav:sch': 4 }
+  const MENU_PAGES = { 'nav:ws': 1, 'nav:sess': 2, 'nav:jobs': 3, 'nav:sch': 4, 'nav:more': 5 }
 
   // 会话没有标题时给个能区分的时间标签，面板里不会出现一屏"未命名"。
   function sessionLabel(s) {
@@ -719,7 +750,7 @@ export function apply(ctx, config = {}) {
   }
 
   async function buildMenu(conn) {
-    const page = [0, 1, 2, 3, 4].includes(conn.menuPage) ? conn.menuPage : 0
+    const page = [0, 1, 2, 3, 4, 5, 6].includes(conn.menuPage) ? conn.menuPage : 0
     const workspaces = listWorkspaces(ctx)
     const info = await currentWorkspaceInfo(activeSessionId(conn))
     // 还没有会话时，用这台设备"预选"的目录算当前工作区，面板才不会一打开就没有选中项。
@@ -732,15 +763,66 @@ export function apply(ctx, config = {}) {
 
     if (page === 0) {
       const sessions = await control.sessions(20).catch(() => [])
-      const jobs = control.jobsList()
-      const schedules = await listSchedules()
+      const curSess = currentVoiceSession(conn.devId)
+      // 像网页版侧栏一样：根页直接列最近 5 个会话，选中即切换；
+      // 工作区/后台任务/定时计划收进"更多"，不干扰日常聊天。
+      // 只列有归属工作区的会话：未分组的不显示。
+      const items = sessions.filter((s) => !s.blank && workspaceOf(s.cwd, workspaces)).slice(0, 4).map((s) => ({
+        id: 'sess:' + s.id,
+        label: cleanTitle(sessionLabel(s), 16),
+        sub: cleanTitle(String(s.cwd || '').replace(/^.*[\\/]/, ''), 10),
+        icon: 'list',
+        cur: String(s.id) === String(curSess),
+      }))
+      // 明确的"新会话"入口：在当前工作区新开一个对话（选工作区也会走同样的新建）。
+      items.push({ id: 'nav:new', label: '新会话', sub: '当前工作区', icon: 'play' })
+      items.push({ id: 'nav:more', label: '更多', sub: '工作区/任务/计划', icon: 'left' })
+      const curIndex = items.findIndex((i) => i.cur)
       return {
-        t: 'menu', page: 0, title: 'DSH', hint: 'OK进入 · 长按返回', sel: 0,
+        t: 'menu', page: 0, title: '会话', hint: 'OK进入 · 长按OK返回',
+        sel: curIndex >= 0 ? curIndex : 0,
+        items,
+      }
+    }
+
+    if (page === 5) {
+      return {
+        t: 'menu', page: 5, title: '更多', hint: '长按OK返回', sel: 0,
         items: [
+          { id: 'nav:sess', label: '全部会话', sub: '', icon: 'list' },
           { id: 'nav:ws', label: '工作区', sub: workspaces.length + '个', icon: 'dir' },
-          { id: 'nav:sess', label: '会话', sub: sessions.filter((s) => !s.blank).length + '个', icon: 'list' },
-          { id: 'nav:jobs', label: '后台任务', sub: jobs.length + '个', icon: 'play' },
-          { id: 'nav:sch', label: '定时计划', sub: schedules.length + '个', icon: 'refresh' },
+          { id: 'nav:jobs', label: '后台任务', sub: control.jobsList().length + '个', icon: 'play' },
+          { id: 'nav:sch', label: '定时计划', sub: (await listSchedules()).length + '个', icon: 'refresh' },
+        ],
+      }
+    }
+
+    if (page === 6) {
+      const ws = conn.menuWorkspace
+      if (!ws) {
+        conn.menuPage = 1
+        return buildMenu(conn)
+      }
+      const sessions = await control.sessions(50).catch(() => [])
+      const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+      const curSess = currentVoiceSession(conn.devId)
+      // 只显示这个工作区目录下的会话；未分组/别的工作区一律不出现。
+      const own = sessions
+        .filter((s) => !s.blank && norm(s.cwd) === norm(ws.path))
+        .slice(0, 4)
+        .map((s) => ({
+          id: 'sess:' + s.id,
+          label: cleanTitle(sessionLabel(s), 16),
+          sub: s.running ? '在跑' : '',
+          icon: 'list',
+          cur: String(s.id) === String(curSess),
+        }))
+      return {
+        t: 'menu', page: 6, title: cleanTitle(ws.title, 12), hint: 'OK进入 · 长按OK返回', sel: 0,
+        items: [
+          { id: 'new:ws', label: '新会话', sub: '此工作区', icon: 'play' },
+          ...own,
+          { id: 'nav:home', label: '返回', sub: '', icon: 'left' },
         ],
       }
     }
@@ -821,7 +903,7 @@ export function apply(ctx, config = {}) {
 
   async function handleMenu(conn, msg) {
     if (Number.isInteger(msg.page)) {
-      conn.menuPage = [0, 1, 2, 3, 4].includes(msg.page) ? msg.page : 0
+      conn.menuPage = [0, 1, 2, 3, 4, 5, 6].includes(msg.page) ? msg.page : 0
       conn.menuOffset = undefined
     }
     if (Number.isInteger(msg.scroll) && msg.scroll !== 0) {
@@ -847,7 +929,8 @@ export function apply(ctx, config = {}) {
     if (!raw) return
 
     if (raw === 'nav:home') {
-      conn.menuPage = 0
+      // 工作区会话页返回工作区列表，其它页返回根页。
+      conn.menuPage = conn.menuPage === 6 ? 1 : 0
       conn.menuOffset = undefined
       conn.send(await buildMenu(conn))
       return
@@ -856,6 +939,14 @@ export function apply(ctx, config = {}) {
       const step = raw === 'nav:next' ? MENU_WINDOW : -MENU_WINDOW
       conn.menuOffset = Math.max(0, (conn.menuOffset || 0) + step)
       conn.send(await buildMenu(conn))
+      return
+    }
+    if (raw === 'nav:new') {
+      await newVoiceSession(conn)
+      return
+    }
+    if (raw === 'new:ws') {
+      await newVoiceSession(conn, conn.menuWorkspace && conn.menuWorkspace.path)
       return
     }
     if (MENU_PAGES[raw]) {
@@ -872,32 +963,18 @@ export function apply(ctx, config = {}) {
     if (kind === 'ws') {
       const target = listWorkspaces(ctx).find((w) => w.id === value)
       if (!target) { await speakDirect(conn, '这个工作区已经不在了。'); return }
-      try {
-        // 选工作区 = 在该目录下开一个新会话并绑定，而不是把当前会话挪过去。
-        const id = await control.newSession(target.path)
-        deviceCwd.set(conn.devId, target.path)
-        deviceSessions.set(conn.devId, id)
-        await attach(id)
-        const now = new Date()
-        const pad = (n) => String(n).padStart(2, '0')
-        const title = '语音终端 · ' + (now.getMonth() + 1) + '-' + pad(now.getDate()) +
-          ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes())
-        control.rename(id, title).catch(() => {})
-      } catch (err) {
-        log('workspace new session failed: ' + (err && err.message ? err.message : err))
-        await speakDirect(conn, '新建会话失败。')
-        return
-      }
-      log('panel workspace -> ' + cleanTitle(target.title) + ' (new session)')
-      for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
-      conn.send({ t: 'workspace', id: target.id, title: target.title, path: target.path })
-      conn.send({ t: 'panel', show: false })
+      // 点工作区 = 弹出它名下的会话（未分组/别的目录的不显示）。
+      conn.menuWorkspace = { id: target.id, path: target.path, title: target.title }
+      conn.menuPage = 6
+      conn.menuOffset = undefined
+      conn.send(await buildMenu(conn))
       return
     }
 
     if (kind === 'sess') {
       try {
         await attach(value)
+        deviceChoice = { sessionId: String(value), at: Date.now() }
         for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
       } catch (err) {
         log('panel attach failed: ' + (err && err.message ? err.message : err))
@@ -933,6 +1010,29 @@ export function apply(ctx, config = {}) {
         await speakDirect(conn, '触发失败。')
       }
       conn.send(await buildMenu(conn))
+    }
+  }
+
+  // 一键新建会话：在当前工作区开一个"语音终端"会话并绑定，面板自动收起。
+  async function newVoiceSession(conn, cwdOverride) {
+    const cwd = cwdOverride || deviceCwd.get(conn.devId) || conf.cwd || undefined
+    try {
+      const id = await control.newSession(cwd)
+      deviceSessions.set(conn.devId, id)
+      if (cwd) deviceCwd.set(conn.devId, cwd)
+      const now = new Date()
+      const pad = (n) => String(n).padStart(2, '0')
+      const title = '语音终端 · ' + (now.getMonth() + 1) + '-' + pad(now.getDate()) +
+        ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes())
+      await control.rename(id, title).catch(() => {})
+      await attach(id)
+      deviceChoice = { sessionId: String(id), at: Date.now() }
+      for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
+      conn.send({ t: 'panel', show: false })
+      trace('new session ' + id + ' cwd=' + (cwd || '?'))
+    } catch (err) {
+      log('new session failed: ' + (err && err.message ? err.message : err))
+      await speakDirect(conn, '新建会话失败。')
     }
   }
   // ---- 直接把一段文本念出来（L0 回话、device_say、通知都用它）
@@ -1468,7 +1568,7 @@ export function apply(ctx, config = {}) {
         // 没有绑定会话时，落到当前在线设备（或 default）的预选目录上；
         // use 会先确保这个设备有一个会话，再改它的 cwd，这样 current 才读得到。
         const devId = attached ? attached.devId : ([...connections][0] ? [...connections][0].devId : 'default')
-        const sessionId = attached ? attached.sessionId : (deviceSessions.get(devId) || null)
+        const sessionId = currentVoiceSession(devId)
         if (a.action === 'list') return { workspaces: list }
         if (a.action === 'current') {
           const info = await currentWorkspaceInfo(sessionId)
@@ -1722,6 +1822,7 @@ export function apply(ctx, config = {}) {
           devicePort: conf.devicePort,
           wsPath: conf.path,
           attached: attachedInfo(),
+          archived: [...control.archivedIds()],
           voice: voiceStatus(),
           handsFree: !!conf.handsFree,
           wakeWords: conf.wakeWords,
@@ -1953,7 +2054,7 @@ export function apply(ctx, config = {}) {
           json(res, 200, { ok: true, closed: targets.length })
           return
         }
-        const page = [0, 1, 2, 3, 4].includes(body.page) ? body.page : 0
+        const page = [0, 1, 2, 3, 4, 5, 6].includes(body.page) ? body.page : 0
         for (const c of targets) {
           c.menuPage = page
           c.menuOffset = undefined
@@ -1980,6 +2081,30 @@ export function apply(ctx, config = {}) {
         const info = await attach(body.sessionId || null)
         for (const c of connections) c.send({ t: 'bind', bound: info })
         json(res, 200, { ok: true, attached: info })
+      },
+    }))
+
+    // 网页端把"当前打开的会话"同步过来：之后设备说的话直接进这个会话。
+    disposers.push(web.register({
+      kind: 'exact',
+      path: '/device/active',
+      auth: 'anonymous',
+      handler: async (req, res) => {
+        const url = new URL(req.url || '/', 'http://localhost')
+        if (guardHttp(req, res, url)) return
+        if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'POST only' }); return }
+        let body = {}
+        try { body = JSON.parse((await readBody(req)) || '{}') } catch { json(res, 400, { ok: false, error: 'invalid json' }); return }
+        const sessionId = String(body.sessionId || '').trim()
+        if (!sessionId) {
+          webActive = null
+          json(res, 200, { ok: true, active: null })
+          return
+        }
+        webActive = { sessionId, at: Date.now() }
+        trace('web active session ' + sessionId)
+        for (const c of connections) sendWorkspace(c).catch(() => {})
+        json(res, 200, { ok: true, active: sessionId })
       },
     }))
 
@@ -2079,7 +2204,7 @@ export function apply(ctx, config = {}) {
   const owner = {
     conf, log, connections, control, voice,
     voiceReady, voiceStatus, attachedInfo, handleUtterance, handleHandsFree, sendStatus,
-    handleMenu, handlePick, sendWorkspace, noteAck,
+    handleMenu, handlePick, newVoiceSession, sendWorkspace, noteAck,
   }
 
   try { registerRoutes(mount); trace('routes: ' + [...vweb.http.keys()].join(',')) } catch (err) { trace('routes failed: ' + err.stack) }

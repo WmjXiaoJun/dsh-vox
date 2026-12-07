@@ -84,7 +84,7 @@ Or install without cloning, straight from the release:
 dsh plugin add github:WmjXiaoJun/dsh-vox
 
 # or the packaged tarball attached to the release
-dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.8.0/dsh-vox-0.8.0.tgz
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.9.0/dsh-vox-0.9.0.tgz
 ```
 
 The plugin is not published to the npm registry yet — use one of the two forms above (both resolve through pnpm, so a plain `pnpm add <spec>` in the profile works too).

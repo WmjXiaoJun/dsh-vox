@@ -84,7 +84,7 @@
 dsh plugin add github:WmjXiaoJun/dsh-vox
 
 # 或者用 release 附件里的打包文件（版本固定）
-dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.8.0/dsh-vox-0.8.0.tgz
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.9.0/dsh-vox-0.9.0.tgz
 ```
 
 本插件**尚未发布到 npm registry**，请用上面两种形式之一（两者底层都走 pnpm，在 profile 里直接 `pnpm add <spec>` 效果相同）。
