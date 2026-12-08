@@ -41,7 +41,7 @@
     "docs/DETAIL.md"
   ],
   "engines": {
-    "dsh": ">=0.2.3"
+    "dsh": ">=0.2.3-0"
   },
   "dsh": {
     "bundle": {
