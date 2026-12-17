@@ -5,7 +5,7 @@
 > 让一颗 ESP32 语音芯片成为 [DeepSeek Harness](https://github.com/deepseek-ai) 的耳朵和嘴：按住说话、松手就答，还能用语音操控 DSH 的全部能力。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.2.3-111827.svg)](https://github.com/deepseek-ai)
+[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.3-111827.svg)](https://github.com/deepseek-ai)
 [![Platform](https://img.shields.io/badge/device-ESP32--C3-16a34a.svg)](#硬件)
 
 ![设备三屏预览](docs/images/screens.png)
@@ -84,7 +84,7 @@
 dsh plugin add github:WmjXiaoJun/dsh-vox
 
 # 或者用 release 附件里的打包文件（版本固定）
-dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.9.0/dsh-vox-0.9.0.tgz
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.10.0/dsh-vox-0.10.0.tgz
 ```
 
 本插件**尚未发布到 npm registry**，请用上面两种形式之一（两者底层都走 pnpm，在 profile 里直接 `pnpm add <spec>` 效果相同）。
@@ -100,13 +100,19 @@ dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.9.0/ds
 ```yaml
 path: /device/ws        # 设备 WS 路径
 devicePort: 8098        # 设备网关端口
-token: ''               # 可选：设备共享密钥
+token: ''               # 可选：设备共享密钥（共用局域网建议设置）
 voice:
   mode: builtin         # 用 DSH 自带的 STT / TTS
 handsFree: true         # 免提
 wakeWords:
   - 你好DSH
   - 嗨DSH
+# 浏览器跨源/WS Origin 白名单；空 = 只允许 loopback 和同主机名
+allowOrigins: []
+# /device/play 的 WAV 目录；空 = 关闭该接口
+demoDir: ''
+# 附件自动转图；需要 tools/send_image.py
+imageForward: false
 ```
 
 ### 4. 连接设备
@@ -146,7 +152,8 @@ SSID、IP、信号强度和它正指向的网关，以及本机所有可用的 I
 
 ## 语音能力
 
-语音识别和合成使用 DSH 内置服务（`speechToText` / `textToSpeech`），插件只负责：
+语音识别和合成使用 DSH 内置服务（`speechToText` / `textToSpeech`，需要 DSH ≥ 0.3.0-rc.3 并启用语音包）。
+没有 `textToSpeech` 时回合仍会执行、设备仍能收到流式文本，但不会有声音。插件只负责：
 
 - 16 kHz、16 位、单声道 PCM 收流；
 - 说话人松手后判定一句话结束；
@@ -163,6 +170,9 @@ SSID、IP、信号强度和它正指向的网关，以及本机所有可用的 I
 - 显示时放大 2 倍，约 224×126；
 - 插件会拒绝在设备忙（说话/思考/录音）时推图，避免和 TTS 音频抢通道；
 - **彩色未启用**：彩色画布要多 7 KB，会把语音上行挤断（实测：彩色时采集堆剩 9.9 KB，音频断流；灰度时 26.8 KB，正常）。
+
+附件自动转图默认关闭（`imageForward: false`），因为它依赖 `tools/send_image.py`——这个脚本不在本仓库/本包里。
+可以直接 `POST /device/image` 显式推图，或者把转换脚本补上再打开该选项。
 
 ## 协议（设备 ↔ 插件）
 
@@ -191,7 +201,11 @@ SSID、IP、信号强度和它正指向的网关，以及本机所有可用的 I
 
 - 语音数据只在本地局域网内传输，插件不向第三方发送音频；
 - 识别与合成使用你本机配置的 DSH 语音服务；
-- 可设置 `token`，设备连接时校验；
+- 可设置 `token`，设备连接时校验；共用局域网建议一定要设。设了 token 后打开面板用
+  `http://<主机>:8098/device?token=<token>`（主界面状态行走白名单 Origin，不需要带 token）；
+- HTTP CORS / WS Origin 只放行 loopback 或同主机名（反向代理用 `allowOrigins` 加白名单）；
+  所有写操作要求 `application/json`；
+- `/device/play` 默认关闭，只有配置了 `demoDir` 才允许播放该目录下的 WAV；
 - 插件会读取 DSH 的工作区、会话、任务、模型信息用于语音播报，不会上传。
 
 ## 常见问题
@@ -200,10 +214,11 @@ SSID、IP、信号强度和它正指向的网关，以及本机所有可用的 I
 确认 `devicePort` 没被占用、防火墙放行 8098、设备与主机同网段；DSH 的 3080 只绑本机，不能给设备用。
 
 **面板一直"读取中"？**
-旧固件在发送锁被占时会静默丢帧；插件侧会对 45 秒无数据的连接做健康检查，设备侧已加重试。
+旧固件在发送锁被占时会静默丢帧；插件侧会对 180 秒无数据的连接做健康检查，设备侧已加重试。
 
 **说话没反应？**
-看主界面状态行是否显示"在听/思考中"；设备忙时插件会拒绝推图，但语音不受影响。
+看主界面状态行是否显示"在听/思考中"。展开详情如果显示「播报未就绪」，说明宿主没有
+`textToSpeech` 服务——回合仍会执行、文本仍会下发，但没有声音。TTS 需要 DSH ≥ 0.3.0-rc.3 并启用语音包。
 
 **能显示彩色吗？**
 不能，见「关于图片」；这是芯片内存的硬约束。
@@ -224,9 +239,18 @@ SSID、IP、信号强度和它正指向的网关，以及本机所有可用的 I
 ├── lib/                 # 语音、控制、工作区、串口、唤醒等模块
 ├── lib/dashboard.html   # /device 设备面板页
 ├── locale/              # 中英文案
+├── test/                # node:test 回归测试（`npm test`）
 ├── docs/DETAIL.md       # 插件详情页文档
 └── cordis.patch.yml     # bundle 声明
 ```
+
+## 开发
+
+```bash
+npm test          # node:test 回归测试（audio / wake / intent / control / ws）
+```
+
+测试只覆盖纯函数，不需要 DSH 或设备。
 
 ## License
 

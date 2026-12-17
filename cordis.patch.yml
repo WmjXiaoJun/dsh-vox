@@ -14,10 +14,11 @@
         promptMode: queue
         turnTimeoutMs: 180000
         language: zh
-        # builtin = DSH 自带 speechToText / textToSpeech（默认）
-        # sidecar = 本地 Python 语音服务（可选，未随本包提供）
+        # builtin = DSH 自带 speechToText / textToSpeech（默认；TTS 需要 DSH >= 0.2.3 语音包）
+        # sidecar = 本地 Python 语音服务（未实现，当前仍走 builtin）
         voice:
           mode: builtin
+          # 设备 codec 固定在 16 kHz，这一项是保留位，改它不会生效
           sampleRate: 16000
         # 固定的短指令（停 / 新会话 / 状态 / 再说一遍）在本机直接执行，不走模型。
         intent: true
@@ -32,7 +33,19 @@
           - 嗨大肥鱼
         wakeReply: 我在。
         wakeArmMs: 6000
+        # 空 = 用默认的危险工具清单（pwsh/bash/write/edit/apply_patch 等）。
         guardedTools: []
         maxSpeakChars: 600
         ttsMinChars: 8
         ttsMaxChars: 120
+        # 下行音频最多领先播放头的毫秒数（设备环形缓冲小，不要调大）
+        audioLeadMs: 250
+        # 单段录音上限；超时后网关报错并回到 idle
+        maxUtteranceMs: 30000
+        # 浏览器跨源白名单：只放行 loopback 或与请求 Host 同名的主机；
+        # 反向代理/自定义域名（如 https://dsh.example.com）部署时把完整 origin 加进来。
+        allowOrigins: []
+        # 调试用 /device/play 的 WAV 目录；空 = 关闭该接口（不再接受任意本机路径）。
+        demoDir: ''
+        # 附件自动转图：需要仓库/安装包里的 tools/send_image.py，默认关闭。
+        imageForward: false

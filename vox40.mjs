@@ -7,11 +7,20 @@
 // 协议：文本帧 = JSON 控制，二进制帧 = 一段连续 PCM（上行麦克风，下行扬声器）。
 import http from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, readFileSync, watch, openSync, readSync, closeSync } from 'node:fs'
+import { appendFileSync, readFileSync, watch, openSync, readSync, closeSync, existsSync } from 'node:fs'
 import { spawn } from 'node:child_process'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { networkInterfaces } from 'node:os'
+
+// /device/state 的 build 字段直接读 package.json，发版时不会忘记改版本号。
+const PLUGIN_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 import {
   handshake, Decoder, encodeText, encodeBinary, encodeClose, encodePong,
@@ -52,6 +61,8 @@ const DEFAULTS = {
   maxSpeakChars: 600,
   ttsMinChars: 8,
   ttsMaxChars: 120,
+  // 下行 PCM 最多领先播放头多少毫秒；太大撑爆设备环形缓冲，太小会断音。
+  audioLeadMs: 250,
   maxUtteranceMs: 30000,
   // 免按键：设备持续上行，网关按能量分段、识别、匹配唤醒词。
   handsFree: true,
@@ -61,9 +72,24 @@ const DEFAULTS = {
   hfSilenceMs: 700,
   hfMinRms: 380,
   hfMaxMs: 8000,
+  // 浏览器跨源白名单：留空时只接受"Origin 的 host 与本机请求 Host 相同"或 loopback。
+  // 反向代理/自定义域名部署时，把完整 origin（如 https://dsh.example.com）填进来。
+  allowOrigins: [],
+  // /device/play 对照实验只允许播放这个目录下的 WAV；空 = 关闭该接口。
+  demoDir: '',
+  // 附件自动转图需要 tools/send_image.py；默认关闭，避免每次上传都 spawn 一个缺失的脚本。
+  imageForward: false,
 }
 
-const GUARDED_BY_DEFAULT = ['terminal', 'delete_file', 'move_file', 'write_file', 'edit_file', 'apply_patch']
+// 与 DSH 实际工具名对齐（0.2.2 是 pwsh/bash/write/edit/apply_patch）。
+// 保留旧名是为了兼容其它版本的 DSH；宁可多拦，不能漏掉 pwsh。
+const GUARDED_BY_DEFAULT = [
+  'terminal', 'bash', 'pwsh',
+  'write', 'edit', 'apply_patch',
+  'write_file', 'edit_file', 'delete_file', 'move_file',
+  // 插件自己的串口工具也能开 COM/复位设备，语音来源默认也要确认一次。
+  'device_serial',
+]
 
 const VOICE_PROMPT = [
   '用户此刻是通过一台语音设备在和你说话：你看到的这句话是语音识别出来的，回答会被直接朗读出来。',
@@ -81,11 +107,20 @@ function json(res, code, obj) {
   res.writeHead(code, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(body),
-    // 主界面状态条直接请求 :8098（webServer 的挂载在插件热重载后会丢），
-    // 跨源读取需要 CORS。
-    'access-control-allow-origin': '*',
   })
   res.end(body)
+}
+
+// 只允许浏览器从"同主机 / loopback"读取网关，避免任意网站靠 ACAO:* 扫到
+// /device/state 里的会话标题、cwd、本机路径。CORS 头统一由独立监听器加。
+function isJsonContentType(req) {
+  const ct = String(req.headers['content-type'] || '').toLowerCase()
+  return !ct || ct.startsWith('application/json')
+}
+
+// 有副作用的 GET（TTS/STT、推音频）要挡住 <img>/<script> 这类无 Origin 的跨站触发。
+function isCrossSite(req) {
+  return String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site'
 }
 
 // 本机各个网卡的 IPv4，面板里直接给设备该连的 ws:// 地址。
@@ -125,7 +160,10 @@ class Connection {
     this.owner = owner
     this.socket = socket
     this.devId = devId
-    this.decoder = new Decoder((m) => owner.log('ws warn: ' + m))
+    this.decoder = new Decoder(
+      (m) => owner.log('ws warn: ' + m),
+      (m) => { owner.log('ws fatal: ' + m + ' (' + devId + ')'); this.close() },
+    )
     this.pcm = []
     this.pcmBytes = 0
     this.listening = false
@@ -147,15 +185,43 @@ class Connection {
       silenceMs: owner.conf.hfSilenceMs,
       maxMs: owner.conf.hfMaxMs,
     })
+    this.listenWatch = null
+    // 免提识别串行化：一次只转写一段，避免两段并发抢 conn.turn。
+    this.hfChain = Promise.resolve()
+    this.hfPending = 0
+    // 回合进行中用户又录了一段：先压住，等回合结束再走正常识别，别直接丢。
+    this.queued = []
+    // speakDirect（device_say / 唤醒回应 / L0 回话）自己的 Speaker，不在 conn.turn 上；
+    // 单独收着，按 OK 时也要能一起掐掉。
+    this.extraTurns = new Set()
+  }
+
+  queueUtterance(pcm) {
+    if (this.queued.length >= 2) return false
+    this.queued.push(pcm)
+    this.send({ t: 'state', s: 'thinking', msg: '排队中' })
+    return true
+  }
+
+  drainQueue() {
+    if (this.closed || this.turn || !this.queued.length) return
+    const pcm = this.queued.shift()
+    this.owner.handleUtterance(this, pcm).catch((err) => {
+      this.owner.log('queued utterance failed: ' + (err && err.message ? err.message : err))
+    })
   }
 
   send(obj) {
     if (this.closed) return
+    // 设备侧写不动时不要让 Node 的写缓冲无限涨；超过 1 MB 就丢掉这条状态/菜单帧。
+    if (this.socket.writableLength > 1 << 20) return
     try { this.socket.write(encodeText(JSON.stringify(obj))) } catch { this.closed = true }
   }
 
   sendPcm(buf) {
     if (this.closed || !buf || !buf.length) return
+    // 音频不能随便丢（会断句），但也要给病态连接一个上限：超过 4 MB 说明设备已经不读了。
+    if (this.socket.writableLength > 4 << 20) return
     try {
       // 设备侧 WS 接收缓冲有限：单帧最多 4 KB（2000 个 16-bit 采样，125 ms）。
       // 之前整段 TTS 一次性发，超过 8 KB 就触发设备"接收缓冲溢出"断链，
@@ -186,7 +252,7 @@ class Connection {
     })
     this.socket.on('error', () => this.close())
     this.socket.on('close', () => this.close())
-    // 心跳只用于探测半开连接；不主动断开，避免误杀不发 pong 的固件。
+    // 每 30 秒 ping 一次；180 秒没有任何入站数据（正常固件会自动回 pong）就认为半开。
     this.heartbeat = setInterval(() => {
       if (this.closed) return
       if (Date.now() - this.lastSeen > 180000) { this.close(); return }
@@ -228,7 +294,8 @@ class Connection {
             c.close()
           }
         }
-        this.hf = !!o.conf.handsFree
+        // 设备重连时带着它自己的免提状态就尊重它，否则回到配置默认值。
+        this.hf = typeof msg.hf === 'boolean' ? msg.hf : !!o.conf.handsFree
         // 重连后补一次状态：设备掉线期间网关可能已经跑完回合，
         // 不补的话 UI 会一直停在"思考中"。
         if (!this.turn) this.setState('idle', undefined, true)
@@ -253,11 +320,9 @@ class Connection {
         return
       case 'listen':
         this.segmenter.reset()
-        // 正在播报时再按：只掐声音，不杀 Agent 回合——它可能正在跑任务。
-        if (this.turn) {
-          if (this.turn.state === 'speaking') this.muteTurn()
-          else if (this.turn.state === 'thinking') { /* 允许再录一次，排队 */ }
-        }
+        // 正在播报/思考时再按：先掐掉当前回合的声音，但**不杀** Agent 回合——它可能正在跑任务。
+        // 新录的这段在 eou 时排队，等当前回合结束再识别，不会像以前那样直接丢掉。
+        if (this.turn) this.muteTurn()
         this.pcm = []
         this.pcmBytes = 0
         this.listening = true
@@ -279,6 +344,7 @@ class Connection {
         return
       case 'eou':
         trace('eou listening=' + this.listening + ' pcm=' + this.pcmBytes + 'B')
+        if (this.listenWatch) { clearTimeout(this.listenWatch); this.listenWatch = null }
         if (!this.listening) {
           this.send({ t: 'error', msg: 'not listening' })
           this.setState('idle', 'not listening', true)
@@ -313,6 +379,15 @@ class Connection {
       case 'new':
         o.newVoiceSession(this).catch((err) => o.log('new session failed: ' + (err && err.message ? err.message : err)))
         return
+      case 'hf': {
+        // 设备侧的开/关必须回执；以前这里会落到 default 回 "unknown frame: hf"。
+        const next = msg.on !== false
+        this.hf = next
+        this.segmenter.reset()
+        o.log('hands-free ' + (next ? 'on' : 'off') + ' by ' + this.devId)
+        this.send({ t: 'hf', on: this.hf })
+        return
+      }
       default:
         this.send({ t: 'error', msg: 'unknown frame: ' + msg.t })
     }
@@ -342,18 +417,31 @@ class Connection {
     if (this.closed) return
     // 回合进行中（思考/播报）不接新语音：会把自己的声音录回来，也会抢话。
     if (this.turn) { this.segmenter.reset(); return }
-    const segment = this.segmenter.feed(buf)
-    if (!segment) return
-    this.owner.handleHandsFree(this, segment).catch((err) => {
-      this.owner.log('hands-free failed: ' + (err && err.message ? err.message : err))
-    })
+    const segments = this.segmenter.feed(buf)
+    for (const segment of segments) {
+      if (this.hfPending >= 2) break
+      this.hfPending += 1
+      // 串行识别：两段并发会互相覆盖 conn.turn。
+      this.hfChain = this.hfChain
+        .then(() => this.owner.handleHandsFree(this, segment))
+        .catch((err) => {
+          this.owner.log('hands-free failed: ' + (err && err.message ? err.message : err))
+        })
+        .finally(() => { this.hfPending -= 1 })
+    }
   }
 
   muteTurn() {
     const t = this.turn
-    if (!t) return
-    t.muted = true
-    try { t.speechAbort.abort() } catch {}
+    if (t) {
+      t.muted = true
+      try { t.speechAbort.abort() } catch {}
+    }
+    // 独立播报也要能被打断（以前只有主回合的 Speaker 会停）。
+    for (const extra of this.extraTurns) {
+      extra.muted = true
+      try { extra.speechAbort.abort() } catch {}
+    }
     this.setState('listening')
   }
 
@@ -362,6 +450,8 @@ class Connection {
     if (!t) return
     try { t.abort.abort() } catch {}
     this.turn = null
+    // 用户主动 abort 时，队列里的"下一句"也一并丢掉，不要 abort 完又自己开口。
+    this.queued = []
     if (cancelSession && t.sessionId) this.owner.control.cancelTurn(t.sessionId)
     this.setState('idle', 'aborted')
   }
@@ -370,6 +460,12 @@ class Connection {
     if (this.closed) return
     this.closed = true
     if (this.heartbeat) clearInterval(this.heartbeat)
+    if (this.listenWatch) clearTimeout(this.listenWatch)
+    this.queued = []
+    for (const t of this.extraTurns) {
+      t.muted = true
+      try { t.speechAbort.abort() } catch {}
+    }
     this.abortTurn(false)
     try { this.socket.destroy() } catch {}
     this.owner.connections.delete(this)
@@ -399,6 +495,23 @@ class Speaker {
     this.leadMs = Number(conf.audioLeadMs) || 250
     this.sentBytes = 0
     this.playStart = 0
+    // TTS 缺失时每句都抛一次 "textToSpeech 服务不可用" 只会刷日志；一个 Speaker 只探一次。
+    this.ttsChecked = false
+    this.ttsAvailable = true
+  }
+
+  ttsOk() {
+    if (this.ttsChecked) return this.ttsAvailable
+    this.ttsChecked = true
+    try {
+      this.ttsAvailable = typeof this.voice.ttsReady !== 'function' || this.voice.ttsReady()
+    } catch {
+      this.ttsAvailable = false
+    }
+    if (!this.ttsAvailable) {
+        this.log('TTS 未就绪：本轮只发文本帧（需要 DSH >= 0.3.0-rc.3 并启用 textToSpeech）')
+    }
+    return this.ttsAvailable
   }
 
   pushChunk(raw) {
@@ -419,10 +532,12 @@ class Speaker {
 
   async synthOne(chunk) {
     if (this.turn.muted) return
+    if (!this.ttsOk()) return
     const gen = this.voice.speak(chunk, this.turn.speechAbort.signal)
     for await (const item of gen) {
       if (this.stale()) return
       if (item.type === 'format') {
+        this.turn.state = 'speaking'
         if (!this.announced) {
           this.announced = true
           this.conn.send({ t: 'tts', encoding: 'pcm-s16le', sampleRate: item.rate })
@@ -499,11 +614,99 @@ export function apply(ctx, config = {}) {
     else console.log('[dsh-vox] ' + m)
   }
 
+  // ---- 跨源：浏览器页面只放行 loopback 或与请求 Host 同名的主机
+  function hostOf(value) {
+    try { return new URL(value).hostname.replace(/^\[|\]$/g, '') } catch { return '' }
+  }
+  function hostBare(header) {
+    const raw = String(header || '')
+    if (raw.startsWith('[')) return raw.slice(0, raw.indexOf(']') + 1).replace(/^\[|\]$/g, '')
+    return raw.replace(/:\d+$/, '')
+  }
+  function corsOrigin(req) {
+    const origin = String(req.headers.origin || '')
+    if (!origin) return ''
+    const allow = Array.isArray(conf.allowOrigins) ? conf.allowOrigins : []
+    if (allow.includes(origin)) return origin
+    const oh = hostOf(origin).toLowerCase()
+    if (!oh) return ''
+    if (oh === 'localhost' || oh === '127.0.0.1' || oh === '::1' || oh.endsWith('.localhost')) return origin
+    const reqHost = hostBare(req.headers.host).toLowerCase()
+    return reqHost && oh === reqHost ? origin : ''
+  }
+  function applyCors(req, res) {
+    const origin = corsOrigin(req)
+    if (!origin) return ''
+    res.setHeader('access-control-allow-origin', origin)
+    res.setHeader('vary', 'Origin')
+    res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS')
+    res.setHeader('access-control-allow-headers', 'content-type, x-device-token')
+    res.setHeader('access-control-max-age', '600')
+    return origin
+  }
+
+  /**
+   * 路由注册适配器：
+   * 1) 逐条 try/catch，某一条和别的插件撞路径时不要让后面所有路由都不注册；
+   * 2) 所有 POST 强制 application/json，挡住 no-cors + text/plain 的 CSRF。
+   */
+  function safeRegistry(target) {
+    const guard = (route) => {
+      if (!route || typeof route.handler !== 'function') return route
+      const handler = route.handler
+      return {
+        ...route,
+        handler: (req, res) => {
+          const hasBody = Number(req.headers['content-length'] || 0) > 0 || !!req.headers['transfer-encoding']
+          if (req.method === 'POST' && hasBody && !isJsonContentType(req)) {
+            json(res, 415, { ok: false, error: 'content-type must be application/json' })
+            return undefined
+          }
+          return handler(req, res)
+        },
+      }
+    }
+    return {
+      register: (route) => {
+        try {
+          return target.register(guard(route))
+        } catch (err) {
+          log('route ' + route.path + ' skipped: ' + (err && err.message ? err.message : err))
+          return () => {}
+        }
+      },
+      registerUpgrade: (route) => {
+        try {
+          return target.registerUpgrade(route)
+        } catch (err) {
+          log('upgrade ' + route.path + ' skipped: ' + (err && err.message ? err.message : err))
+          return () => {}
+        }
+      },
+    }
+  }
+
   const connections = new Set()
   const deviceSessions = new Map()
   // 每台设备选过的工作区目录：会话还没建时先记下来，建会话时用它。
   const deviceCwd = new Map()
-  const activeVoiceSessions = new Set()
+  // 状态条每 2 秒轮询一次：当前会话的标题/工作区按会话缓存 60 秒，别每次都扫摘要和 Agent。
+  const sessionDescCache = new Map()
+  // sessionId -> 正在进行的语音回合数。用计数而不是 Set：确认、插队、双设备可能重叠，
+  // 一个回合结束时不能把另一个回合的"语音来源"标记一起删掉。
+  const activeVoiceSessions = new Map()
+  const markVoice = (sessionId) => {
+    const key = String(sessionId)
+    activeVoiceSessions.set(key, (activeVoiceSessions.get(key) || 0) + 1)
+  }
+  const unmarkVoice = (sessionId) => {
+    if (!sessionId) return
+    const key = String(sessionId)
+    const n = (activeVoiceSessions.get(key) || 0) - 1
+    if (n > 0) activeVoiceSessions.set(key, n)
+    else activeVoiceSessions.delete(key)
+  }
+  const isActiveVoice = (sessionId) => !!(sessionId && activeVoiceSessions.get(String(sessionId)))
   const pendingConfirm = new Map()
   const armedConfirm = new Map()
   let attached = null
@@ -516,9 +719,11 @@ export function apply(ctx, config = {}) {
 
   const voiceReady = () => {
     const s = voice.status()
+    const ttsPhase = s.tts && s.tts.phase
     return {
       stt: !!(s.stt && s.stt.ready),
-      tts: !!(s.tts && s.tts.ready),
+      // waking/loading 也放行：synthesize 会等它起来，直接判死会退化成纯文本。
+      tts: !!(s.tts && s.tts.ready) || ttsPhase === 'waking' || ttsPhase === 'loading',
       detail: s,
     }
   }
@@ -552,7 +757,14 @@ export function apply(ctx, config = {}) {
 
   // ---- 绑定：设备说的话进哪个会话
   function attachedInfo() {
-    return attached ? { sessionId: attached.sessionId, title: attached.title, since: attached.since } : null
+    return attached
+      ? {
+        sessionId: attached.sessionId,
+        title: attached.title,
+        workspace: attached.workspace || null,
+        since: attached.since,
+      }
+      : null
   }
 
   async function attach(sessionId) {
@@ -566,7 +778,20 @@ export function apply(ctx, config = {}) {
       const map = await control.titlesOf([sessionId])
       title = map.get(String(sessionId)) || ''
     } catch {}
-    attached = { sessionId: String(sessionId), title: title || String(sessionId), since: Date.now() }
+    // 绑定的时候把工作区一起算好，状态条/仪表盘直接读，不必每次轮询都去扫会话。
+    let workspace = null
+    try {
+      const list = listWorkspaces(ctx)
+      const cwd = await currentCwd(ctx, String(sessionId))
+      workspace = cwd ? workspaceOf(cwd, list) : null
+    } catch {}
+    attached = {
+      sessionId: String(sessionId),
+      title: title || String(sessionId),
+      workspace,
+      since: Date.now(),
+    }
+    sessionDescCache.set(String(sessionId), { title: title || '', workspace, at: Date.now() })
     // 显式绑定（设备选中/工具 switch）记一次"设备选择"，和网页端当前会话比时间戳。
     deviceChoice = { sessionId: String(sessionId), at: Date.now() }
     log('attached -> ' + sessionId + (title ? ' (' + title + ')' : ''))
@@ -589,7 +814,7 @@ export function apply(ctx, config = {}) {
     } catch (err) {
       log('voice session lookup failed: ' + (err && err.message ? err.message : err))
     }
-    const id = await control.newSession(deviceCwd.get(devId) || conf.cwd || undefined)
+    const id = await control.newSession(deviceCwd.get(devId) || conf.cwd || undefined, conf.agentPreset || undefined)
     deviceSessions.set(devId, id)
     const now = new Date()
     const pad = (n) => String(n).padStart(2, '0')
@@ -629,13 +854,55 @@ export function apply(ctx, config = {}) {
     return ensureDeviceSession(devId)
   }
 
+  // 后台任务的可见性按会话隔离：工具和 HTTP 入口没有 conn 时，用在线设备/网页
+  // 当前会话来当 caller，才能看到这个会话自己的任务（无 caller 只能看到无主任务）。
+  const callerSession = () => {
+    const first = [...connections][0]
+    return currentVoiceSession(first ? first.devId : undefined)
+  }
+
+  // 某个会话的标题和工作区（带缓存）。状态条、仪表盘、网页当前会话都用这一份。
+  async function describeSession(sessionId) {
+    if (!sessionId) return { title: null, workspace: null }
+    const id = String(sessionId)
+    const hit = sessionDescCache.get(id)
+    if (hit && Date.now() - hit.at < 60000) return hit
+    let title = null
+    try {
+      const map = await control.titlesOf([id])
+      title = map.get(id) || null
+    } catch {}
+    let workspace = null
+    try {
+      const list = listWorkspaces(ctx)
+      const cwd = await currentCwd(ctx, id)
+      const ws = cwd ? workspaceOf(cwd, list) : null
+      if (ws) workspace = { id: ws.id, title: ws.title, path: ws.path }
+    } catch {}
+    const info = { title, workspace, at: Date.now() }
+    sessionDescCache.set(id, info)
+    if (sessionDescCache.size > 200) {
+      for (const [key, value] of sessionDescCache) if (Date.now() - value.at > 60000) sessionDescCache.delete(key)
+    }
+    return info
+  }
+
   // 当前语音会话：网页端当前会话 > 设备最近选择 > 投送会话 > 设备专用会话。
   const activeSessionId = (conn) => currentVoiceSession(conn.devId)
 
   function isVoiceSession(sessionId) {
     if (!sessionId) return false
-    if (activeVoiceSessions.has(String(sessionId))) return true
-    for (const id of deviceSessions.values()) if (String(id) === String(sessionId)) return true
+    const id = String(sessionId)
+    if (isActiveVoice(id)) return true
+    for (const known of deviceSessions.values()) if (String(known) === id) return true
+    // 面板/网页选中的会话也要算"语音会话"：否则 VOICE_PROMPT 只对专用会话生效。
+    for (const known of [
+      attached && attached.sessionId,
+      webActive && webActive.sessionId,
+      deviceChoice && deviceChoice.sessionId,
+    ]) {
+      if (known && String(known) === id) return true
+    }
     return false
   }
 
@@ -650,7 +917,7 @@ export function apply(ctx, config = {}) {
         workspaces: list,
         workspace: cwd ? workspaceOf(cwd, list) : null,
         cwd,
-      })
+      }, currentVoiceSession(conn.devId))
       conn.send({ t: 'status', ...snap })
     } catch (err) {
       conn.send({ t: 'error', msg: '状态获取失败: ' + (err && err.message ? err.message : err) })
@@ -791,7 +1058,7 @@ export function apply(ctx, config = {}) {
         items: [
           { id: 'nav:sess', label: '全部会话', sub: '', icon: 'list' },
           { id: 'nav:ws', label: '工作区', sub: workspaces.length + '个', icon: 'dir' },
-          { id: 'nav:jobs', label: '后台任务', sub: control.jobsList().length + '个', icon: 'play' },
+          { id: 'nav:jobs', label: '后台任务', sub: control.jobsList(currentVoiceSession(conn.devId)).length + '个', icon: 'play' },
           { id: 'nav:sch', label: '定时计划', sub: (await listSchedules()).length + '个', icon: 'refresh' },
         ],
       }
@@ -841,7 +1108,7 @@ export function apply(ctx, config = {}) {
     } else if (page === 2) {
       title = '会话'
       const sessions = await control.sessions(30)
-      const curSess = attached ? String(attached.sessionId) : (deviceSessions.get(conn.devId) || null)
+      const curSess = currentVoiceSession(conn.devId)
       // 空会话（没输入过内容）不显示；优先只显示当前工作区的会话，
       // 否则 10 个工作区的会话堆在一起，面板上很难挑。
       const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -858,7 +1125,7 @@ export function apply(ctx, config = {}) {
       }))
     } else if (page === 3) {
       title = '后台任务'
-      all = control.jobsList().map((j) => ({ id: 'job:' + j.id, label: j.label, sub: j.status, cur: false, icon: 'play' }))
+      all = control.jobsList(currentVoiceSession(conn.devId)).map((j) => ({ id: 'job:' + j.id, label: j.label, sub: j.status, cur: false, icon: 'play' }))
     } else {
       title = '定时计划'
       all = (await listSchedules()).map((s) => ({
@@ -989,7 +1256,7 @@ export function apply(ctx, config = {}) {
 
     if (kind === 'job') {
       try {
-        control.killJob(value)
+        control.killJob(value, currentVoiceSession(conn.devId))
         await speakDirect(conn, '已停止。')
       } catch (err) {
         log('panel kill failed: ' + (err && err.message ? err.message : err))
@@ -1003,8 +1270,11 @@ export function apply(ctx, config = {}) {
       const svc = ctx.get('schedule')
       if (!svc || typeof svc.run !== 'function') { await speakDirect(conn, '定时服务不可用。'); return }
       try {
-        await svc.run({ id: value })
-        await speakDirect(conn, '已触发。')
+        const result = await svc.run({ id: value })
+        const code = result && result.code
+        if (code === 'schedule_not_found') await speakDirect(conn, '这个计划不存在。')
+        else if (code === 'schedule_execution_pending') await speakDirect(conn, '这个计划正在执行。')
+        else await speakDirect(conn, '已触发。')
       } catch (err) {
         log('panel schedule run failed: ' + (err && err.message ? err.message : err))
         await speakDirect(conn, '触发失败。')
@@ -1017,7 +1287,7 @@ export function apply(ctx, config = {}) {
   async function newVoiceSession(conn, cwdOverride) {
     const cwd = cwdOverride || deviceCwd.get(conn.devId) || conf.cwd || undefined
     try {
-      const id = await control.newSession(cwd)
+      const id = await control.newSession(cwd, conf.agentPreset || undefined)
       deviceSessions.set(conn.devId, id)
       if (cwd) deviceCwd.set(conn.devId, cwd)
       const now = new Date()
@@ -1044,16 +1314,34 @@ export function apply(ctx, config = {}) {
       conn.send({ t: 'text', text })
       return
     }
-    speaker.feed(text)
-    await speaker.done()
-    if (opts.markIdle !== false) conn.setState('idle')
+    // 登记这个独立 Speaker，按 OK 时 muteTurn 能一起掐掉。
+    conn.extraTurns.add(turn)
+    try {
+      speaker.feed(text)
+      await speaker.done()
+    } finally {
+      conn.extraTurns.delete(turn)
+    }
+    // 别在别人的回合进行中把设备状态改成 idle（device_say / 唤醒回应会走到这里）。
+    if (opts.markIdle !== false && !conn.turn) conn.setState('idle')
   }
 
   // ---- 一轮语音对话
   async function handleUtterance(conn, pcm) {
     trace('utterance ' + pcm.length + 'B')
-    if (pcm.length < PCM_RATE * 2 * 0.2) { conn.setState('idle', 'too short'); return }
-    if (conn.turn && conn.turn.state === 'thinking') { conn.send({ t: 'error', msg: 'busy' }); return }
+    if (pcm.length < PCM_RATE * 2 * 0.2) {
+      // 忙的时候收到一段过短音频不要回 idle，否则会把正在说话的回合状态改掉。
+      if (!conn.turn) conn.setState('idle', 'too short')
+      conn.drainQueue()
+      return
+    }
+    // 当前回合还没结束：先压进队列，等回合收尾后再按顺序识别。以前这里直接回 busy 并丢音频，
+    // 等于用户打断后说的话全白说了。
+    if (conn.turn) {
+      if (!conn.queueUtterance(pcm)) conn.send({ t: 'error', msg: 'busy' })
+      conn.drainQueue()
+      return
+    }
 
     const turn = {
       abort: new AbortController(), speechAbort: new AbortController(),
@@ -1084,7 +1372,8 @@ export function apply(ctx, config = {}) {
       log('turn failed: ' + (err && err.stack ? err.stack : String(err)))
       fail(err && err.message ? err.message : String(err))
     } finally {
-      if (turn.sessionId) activeVoiceSessions.delete(String(turn.sessionId))
+      unmarkVoice(turn.sessionId)
+      conn.drainQueue()
     }
   }
 
@@ -1100,6 +1389,8 @@ export function apply(ctx, config = {}) {
   // ---- 免按键：分段音频 -> 识别 -> 唤醒词 -> 直接当命令
   async function handleHandsFree(conn, pcm) {
     if (conn.turn) return
+    // 识别没就绪时不要每段都抛一次异常（会刷日志），直接丢给下一次。
+    if (!voiceReady().stt) return
     if (pcm.length < PCM_RATE * 2 * 0.3) return
     let asr
     try {
@@ -1151,18 +1442,20 @@ export function apply(ctx, config = {}) {
       conn.turn = null
       conn.setState('error', err && err.message ? err.message : String(err))
     } finally {
-      if (turn.sessionId) activeVoiceSessions.delete(String(turn.sessionId))
+      unmarkVoice(turn.sessionId)
+      conn.drainQueue()
     }
   }
 
-  async function runAgentTurn(conn, turn, text) {
+  async function runAgentTurn(conn, turn, text, opts = {}) {
     const ctrl = ctx.get('sessionController')
     if (!ctrl) return (conn.turn = null, conn.setState('error', '会话服务不可用'))
 
-    const sessionId = await targetSession(conn.devId)
+    // 确认这类"不是用户刚说的话"由调用方指定会话；普通语音回合才走绑定优先级。
+    const sessionId = opts.sessionId ? String(opts.sessionId) : await targetSession(conn.devId)
     turn.sessionId = String(sessionId)
     conn.lastSessionId = String(sessionId)
-    activeVoiceSessions.add(String(sessionId))
+    markVoice(sessionId)
 
     // 目标会话正在跑：别把话塞进队列，否则设备会长时间停在"思考中"。
     try {
@@ -1171,14 +1464,17 @@ export function apply(ctx, config = {}) {
       if (busy) {
         turn.state = 'idle'
         conn.turn = null
-        activeVoiceSessions.delete(String(sessionId))
+        // 计数由 handleUtterance/handleHandsFree 的 finally 统一回收，这里不能再减一次。
         await speakDirect(conn, '这个会话还在跑，等它跑完再说。')
         return
       }
     } catch {}
 
-    const state = await ctrl.state({ sessionId }, turn.abort.signal).catch(() => null)
-    const afterSeq = state && Number.isFinite(state.cursor) ? state.cursor : undefined
+    let afterSeq
+    try {
+      const state = await ctrl.state({ sessionId }, turn.abort.signal)
+      if (state && Number.isFinite(state.cursor)) afterSeq = state.cursor
+    } catch {}
 
     const speaker = new Speaker(conn, voice, conf, turn, log)
     // 优先用 follow 的 assistant-stream：它在 token 级给增量，首句一出来就能合成，
@@ -1213,6 +1509,9 @@ export function apply(ctx, config = {}) {
               attempt += f.chunk.text
               const delta = turn.consume(attempt)
               if (delta) {
+                // 流式分支也要更新"刚才说了什么"，否则没有 durable event 时"再说一遍"会念上一轮。
+                lastAnswer = attempt
+                turn.lastText = attempt
                 conn.send({ t: 'text', text: delta, delta: true })
                 speaker.feed(delta)
               }
@@ -1247,12 +1546,13 @@ export function apply(ctx, config = {}) {
     try {
       const w = await ctrl.wait({ sessionId, timeoutMs: conf.turnTimeoutMs, afterSeq, maxMessages: 80 }, turn.abort.signal)
       reason = (w && w.reason) || 'unknown'
-      const records = (w && w.output && w.output.records) || []
-      for (const rec of records) {
-        if (rec && rec.type === 'event') {
-          const body = textFromWireEvent(rec.event)
-          if (body) finalText = body
-        }
+      // output.records 是 newest first。取第一条有正文的（最新），绝不能循环覆盖成最旧——
+      // 带工具调用的回合会有"我看看"和最终答案两条，覆盖会把开场白在结尾再念一遍。
+      // 没有 afterSeq 时不要用 output：那会带回最多 80 条历史，开口就是旧回答。
+      if (Number.isFinite(afterSeq)) {
+        const records = (w && w.output && w.output.records) || []
+        const rec = records.find((r) => r && r.type === 'event' && textFromWireEvent(r.event))
+        if (rec) finalText = textFromWireEvent(rec.event)
       }
     } catch (err) {
       if (turn.abort.signal.aborted) return
@@ -1304,13 +1604,14 @@ export function apply(ctx, config = {}) {
         return finishIntent(conn, replyFor(intent), 'stopped')
       }
       case 'newSession': {
-        const id = await control.newSession(conf.cwd || undefined)
+        // 和面板里的"新会话"一致：优先落在设备当前工作区，而不是 conf.cwd。
+        const id = await control.newSession(deviceCwd.get(conn.devId) || conf.cwd || undefined, conf.agentPreset || undefined)
         await attach(id)
         for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
         return finishIntent(conn, replyFor(intent))
       }
       case 'status': {
-        const snap = await control.snapshot({ attached: attachedInfo() })
+        const snap = await control.snapshot({ attached: attachedInfo() }, currentVoiceSession(conn.devId))
         const running = snap.jobs.filter((j) => /run|active|pending/i.test(j.status))
         const parts = ['现在有 ' + snap.totalSessions + ' 个会话']
         parts.push(running.length ? '，' + running.length + ' 个任务在跑' : '，没有在跑的任务')
@@ -1372,24 +1673,20 @@ export function apply(ctx, config = {}) {
         return finishIntent(conn, '好，切到「' + target.title + '」。')
       }
       case 'confirm': {
-        const pending = takePending(conn)
+        const sessionId = turn.sessionId || conn.lastSessionId || currentVoiceSession(conn.devId)
+        const pending = takePending(sessionId)
         if (!pending) return finishIntent(conn, '没有待确认的操作。')
+        // 只给这一个工具开一次窗口；重试时 guard 会消费掉它。
         armedConfirm.set(String(pending.sessionId), { tool: pending.tool, until: Date.now() + 60000 })
         await speakDirect(conn, replyFor(intent))
-        try {
-          const ctrl = ctx.get('sessionController')
-          await ctrl.prompt({
-            requestId: 'vox-confirm-' + randomUUID(),
-            sessionId: pending.sessionId,
-            mode: 'queue',
-            content: [{ type: 'text', text: '用户已在设备上口头确认，继续执行刚才被拦下的操作。' }],
-          }, new AbortController().signal)
-        } catch (err) { log('confirm prompt failed: ' + err.message) }
-        conn.turn = null
+        // 走正常回合：follow + wait + 播报。以前是 fire-and-forget 的 ctrl.prompt，
+        // 用户说完"确认"就再也听不到执行结果，而且缺 turn 帧会让固件的 s_playing 卡住。
+        await runAgentTurn(conn, turn, '用户已在设备上口头确认，继续执行刚才被拦下的操作。', { sessionId: pending.sessionId })
         return true
       }
       case 'reject': {
-        const pending = takePending(conn)
+        const sessionId = turn.sessionId || conn.lastSessionId || currentVoiceSession(conn.devId)
+        const pending = takePending(sessionId)
         if (pending) {
           armedConfirm.delete(String(pending.sessionId))
           return finishIntent(conn, replyFor(intent), 'cancelled')
@@ -1403,13 +1700,22 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  function takePending(conn) {
-    for (const [sessionId, value] of pendingConfirm) {
-      if (Date.now() - value.at < 120000) {
-        pendingConfirm.delete(sessionId)
-        return { ...value, sessionId }
-      }
-      pendingConfirm.delete(sessionId)
+  function takePending(sessionId) {
+    const now = Date.now()
+    const pick = (key) => {
+      const value = pendingConfirm.get(key)
+      if (!value) return null
+      pendingConfirm.delete(key)
+      return now - value.at < 120000 ? { ...value, sessionId: key } : null
+    }
+    // 先精确匹配当前会话，避免多会话时把"确认"开到别人的待确认操作上。
+    if (sessionId) {
+      const hit = pick(String(sessionId))
+      if (hit) return hit
+    }
+    for (const key of [...pendingConfirm.keys()]) {
+      const hit = pick(key)
+      if (hit) return hit
     }
     return null
   }
@@ -1428,10 +1734,14 @@ export function apply(ctx, config = {}) {
 
   function registerTools() {
     const tools = ctx.get('tools')
+    trace('tools service: ' + (tools ? 'yes' : 'no') + ' register=' + (tools && typeof tools.register))
     if (!tools || typeof tools.register !== 'function') { log('tools 服务不可用，跳过工具注册'); return }
 
     const add = (def) => {
-      try { disposers.push(tools.register(def)) } catch (err) { log('register tool ' + def.name + ' failed: ' + err.message) }
+      try { disposers.push(tools.register(def)); trace('tool registered: ' + def.name) } catch (err) {
+        log('register tool ' + def.name + ' failed: ' + err.message)
+        trace('register tool failed: ' + def.name + ': ' + err.message)
+      }
     }
 
     add({
@@ -1448,7 +1758,7 @@ export function apply(ctx, config = {}) {
           workspaces: list,
           workspace: cwd ? workspaceOf(cwd, list) : null,
           cwd,
-        })
+        }, callerSession())
         return snap
       },
     })
@@ -1472,7 +1782,7 @@ export function apply(ctx, config = {}) {
         const a = args || {}
         if (a.action === 'list') return { sessions: await control.sessions(12), attached: attachedInfo() }
         if (a.action === 'new') {
-          const id = await control.newSession(a.cwd || conf.cwd || undefined)
+          const id = await control.newSession(a.cwd || conf.cwd || undefined, conf.agentPreset || undefined)
           if (connections.size) await attach(id)
           return { created: id, attached: attachedInfo() }
         }
@@ -1505,10 +1815,10 @@ export function apply(ctx, config = {}) {
       output: toolOutput(),
       async execute(args) {
         const a = args || {}
-        if (a.action === 'list') return { jobs: control.jobsList() }
+        if (a.action === 'list') return { jobs: control.jobsList(callerSession()) }
         if (a.action === 'kill') {
           if (!a.jobId) throw new Error('kill 需要 jobId')
-          return { result: control.killJob(a.jobId) }
+          return { result: control.killJob(a.jobId, callerSession()) }
         }
         throw new Error('未知 action: ' + a.action)
       },
@@ -1567,7 +1877,8 @@ export function apply(ctx, config = {}) {
         const list = listWorkspaces(ctx)
         // 没有绑定会话时，落到当前在线设备（或 default）的预选目录上；
         // use 会先确保这个设备有一个会话，再改它的 cwd，这样 current 才读得到。
-        const devId = attached ? attached.devId : ([...connections][0] ? [...connections][0].devId : 'default')
+        const firstConn = [...connections][0]
+        const devId = firstConn ? firstConn.devId : 'default'
         const sessionId = currentVoiceSession(devId)
         if (a.action === 'list') return { workspaces: list }
         if (a.action === 'current') {
@@ -1658,8 +1969,14 @@ export function apply(ctx, config = {}) {
         const a = args || {}
         const targets = [...connections].filter((c) => !a.deviceId || c.devId === a.deviceId)
         if (!targets.length) throw new Error('没有在线的语音设备')
+        const tts = voiceReady().tts
         await Promise.all(targets.map((c) => speakDirect(c, String(a.text || ''), { markIdle: true })))
-        return { spoke: true, devices: targets.map((c) => c.devId), chars: String(a.text || '').length }
+        return {
+          spoke: tts,
+          textOnly: !tts,
+          devices: targets.map((c) => c.devId),
+          chars: String(a.text || '').length,
+        }
       },
     })
 
@@ -1699,12 +2016,14 @@ export function apply(ctx, config = {}) {
   // ---- 危险工具的设备确认闸门
   function registerGuard() {
     const tools = ctx.get('tools')
+    trace('tools.guard: ' + (tools && typeof tools.guard))
     if (!tools || typeof tools.guard !== 'function' || !conf.deviceConfirm) return
     const guarded = new Set((conf.guardedTools && conf.guardedTools.length ? conf.guardedTools : GUARDED_BY_DEFAULT))
     try {
       disposers.push(tools.guard((exec) => {
         const sessionId = exec && exec.agent && exec.agent.id ? String(exec.agent.id) : ''
-        if (!sessionId || !activeVoiceSessions.has(sessionId)) return undefined
+        // 语音回合/确认重试都算语音来源；用计数 Map 才不会在重叠回合里漏掉；
+        if (!sessionId || !isActiveVoice(sessionId)) return undefined
         if (!guarded.has(exec.name)) return undefined
         const armed = armedConfirm.get(sessionId)
         if (armed && armed.tool === exec.name && Date.now() < armed.until) {
@@ -1726,15 +2045,17 @@ export function apply(ctx, config = {}) {
   // ---- 系统提示：只在语音会话里生效
   function registerPrompt() {
     const sp = ctx.get('systemPrompt')
+    trace('systemPrompt service: ' + (sp ? 'yes' : 'no') + ' section=' + (sp && typeof sp.section))
     if (!sp || typeof sp.section !== 'function') return
     try {
       disposers.push(sp.section({
         name: 'vox-voice-terminal',
         order: 90,
         text: (context) => {
-          const session = context && context.session
-          if (!session || !session.id) return ''
-          return isVoiceSession(String(session.id)) ? VOICE_PROMPT : ''
+          // DSH 的 AssembleContext 只有 agent/modelSelection，没有 session；
+          // 以前读 context.session 恒为 undefined，VOICE_PROMPT 一次都没生效过。
+          const id = context && context.agent && context.agent.id
+          return id && isVoiceSession(String(id)) ? VOICE_PROMPT : ''
         },
       }))
     } catch (err) {
@@ -1749,8 +2070,16 @@ export function apply(ctx, config = {}) {
     return given === conf.token
   }
 
+  // 设了 token 时，浏览器 UI 的只读状态和"跟随网页会话"仍要能用：
+  // 它们来自白名单 Origin（同机/同主机），且写操作仍然要 token。
+  const UI_READ = new Set(['/device/state', '/device/status', '/device', '/device/', '/device/preview.png'])
   function guardHttp(req, res, url) {
     if (authOk(req, url)) return false
+    const browserOrigin = !!corsOrigin(req)
+    if (browserOrigin) {
+      if (req.method === 'GET' && UI_READ.has(url.pathname)) return false
+      if (req.method === 'POST' && url.pathname === '/device/active') return false
+    }
     json(res, 401, { ok: false, error: 'invalid token' })
     return true
   }
@@ -1803,10 +2132,14 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        const att = attachedInfo()
+        const first = [...connections][0]
+        const currentSessionId = callerSession()
+        const currentDesc = currentSessionId ? await describeSession(currentSessionId) : null
         json(res, 200, {
           ok: true,
           name: 'vox',
-          build: '0.1.0',
+          build: PLUGIN_VERSION,
           online: connections.size,
           devices: [...connections].map((c) => ({
             id: c.devId,
@@ -1821,7 +2154,12 @@ export function apply(ctx, config = {}) {
           hosts: localHosts(),
           devicePort: conf.devicePort,
           wsPath: conf.path,
-          attached: attachedInfo(),
+          attached: att,
+          current: {
+            sessionId: currentSessionId || null,
+            title: (currentDesc && currentDesc.title) || (att && String(att.sessionId) === String(currentSessionId) ? att.title : null),
+            workspace: (currentDesc && currentDesc.workspace) || (att && att.workspace) || null,
+          },
           archived: [...control.archivedIds()],
           voice: voiceStatus(),
           handsFree: !!conf.handsFree,
@@ -1839,6 +2177,8 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'POST only' }); return }
+        if (isCrossSite(req)) { json(res, 403, { ok: false, error: 'cross-site request denied' }); return }
         const body = await readJson(req)
         if (!body) return json(res, 400, { ok: false, error: 'bad json' })
         const ssid = String(body.ssid || '').trim()
@@ -1858,6 +2198,8 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'POST only' }); return }
+        if (isCrossSite(req)) { json(res, 403, { ok: false, error: 'cross-site request denied' }); return }
         const body = await readJson(req)
         if (!body) return json(res, 400, { ok: false, error: 'bad json' })
         const host = String(body.host || '').trim()
@@ -1878,6 +2220,8 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'POST only' }); return }
+        if (isCrossSite(req)) { json(res, 403, { ok: false, error: 'cross-site request denied' }); return }
         const body = (await readJson(req)) || {}
         const conn = netConn(body)
         if (!conn) return json(res, 409, { ok: false, error: 'device offline' })
@@ -1893,6 +2237,8 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        if (req.method !== 'POST') { json(res, 405, { ok: false, error: 'POST only' }); return }
+        if (isCrossSite(req)) { json(res, 403, { ok: false, error: 'cross-site request denied' }); return }
         const body = (await readJson(req)) || {}
         const conn = netConn(body)
         if (!conn) return json(res, 409, { ok: false, error: 'device offline' })
@@ -1911,7 +2257,6 @@ export function apply(ctx, config = {}) {
         res.writeHead(200, {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
-          'access-control-allow-origin': '*',
         })
         res.end(html)
       } catch {
@@ -1936,7 +2281,7 @@ export function apply(ctx, config = {}) {
           workspaces: list,
           workspace: cwd ? workspaceOf(cwd, list) : null,
           cwd,
-        })
+        }, callerSession())
         json(res, 200, snap)
       },
     }))
@@ -1957,7 +2302,6 @@ export function apply(ctx, config = {}) {
             'content-type': 'image/png',
             'cache-control': 'no-store',
             'content-length': buf.length,
-            'access-control-allow-origin': '*',
           })
           res.end(buf)
         } catch {
@@ -1986,7 +2330,7 @@ export function apply(ctx, config = {}) {
           return
         }
         if (mode === 'rgb565') {
-          const buf = Buffer.from(hex, 'hex')
+          const buf = Buffer.from(/^[0-9a-f]*$/i.test(hex) ? hex : '', 'hex')
           if (!(w > 0 && h > 0) || buf.length !== w * h * 2) {
             json(res, 400, { ok: false, error: 'bad rgb565 payload' })
             return
@@ -2001,7 +2345,7 @@ export function apply(ctx, config = {}) {
           json(res, 200, { ok: true, sent: connections.size, bytes: buf.length, mode })
           return
         }
-        if (!(w > 0 && h > 0 && stride > 0) || hex.length !== stride * h * 2) {
+        if (!(w > 0 && h > 0 && stride > 0) || !/^[0-9a-f]*$/i.test(hex) || hex.length !== stride * h * 2) {
           json(res, 400, { ok: false, error: 'bad image payload' })
           return
         }
@@ -2043,13 +2387,15 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        if (isCrossSite(req)) { json(res, 403, { ok: false, error: 'cross-site request denied' }); return }
         let body = {}
         if (req.method === 'POST') {
           try { body = JSON.parse((await readBody(req)) || '{}') } catch { json(res, 400, { ok: false, error: 'invalid json' }); return }
         }
         const targets = [...connections]
         if (!targets.length) { json(res, 409, { ok: false, error: 'no device online' }); return }
-        if (body.close) {
+        // README 一直写的是 {show:false}，以前只认 {close:true}，照文档调用反而会打开面板。
+        if (body.close === true || body.show === false) {
           for (const c of targets) c.send({ t: 'panel', show: false })
           json(res, 200, { ok: true, closed: targets.length })
           return
@@ -2101,8 +2447,15 @@ export function apply(ctx, config = {}) {
           json(res, 200, { ok: true, active: null })
           return
         }
+        // 客户端会周期性补报同一个会话：重复上报保持幂等，不能刷新时间戳，
+        // 否则"网页当前会话"会永远压过用户在设备上刚选的会话。
+        if (webActive && webActive.sessionId === sessionId) {
+          json(res, 200, { ok: true, active: sessionId })
+          return
+        }
         webActive = { sessionId, at: Date.now() }
         trace('web active session ' + sessionId)
+        describeSession(sessionId).catch(() => {})
         for (const c of connections) sendWorkspace(c).catch(() => {})
         json(res, 200, { ok: true, active: sessionId })
       },
@@ -2139,14 +2492,27 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        if (isCrossSite(req)) { json(res, 403, { ok: false, error: 'cross-site request denied' }); return }
+        // 只允许播放 demoDir 下的文件。以前直接把 query 里的任意路径交给 readFileSync，
+        // 等于给局域网一个"读取本机任意文件"的入口。
+        const demoDir = conf.demoDir ? resolve(conf.demoDir) : ''
+        if (!demoDir) {
+          json(res, 403, { ok: false, error: '/device/play disabled; set demoDir to a WAV directory' })
+          return
+        }
         const file = url.searchParams.get('path')
         if (!file) { json(res, 400, { ok: false, error: 'path required' }); return }
+        const target = resolve(file)
+        if (target !== demoDir && !target.startsWith(demoDir + sep)) {
+          json(res, 403, { ok: false, error: 'path outside demoDir' })
+          return
+        }
         const targets = [...connections]
         if (!targets.length) { json(res, 409, { ok: false, error: 'no device online' }); return }
         let pcm
         let rate = PCM_RATE
         try {
-          const wrapped = wavUnwrap(readFileSync(file))
+          const wrapped = wavUnwrap(readFileSync(target))
           pcm = wrapped.pcm
           rate = wrapped.sampleRate
         } catch (err) { json(res, 400, { ok: false, error: err.message }); return }
@@ -2172,6 +2538,7 @@ export function apply(ctx, config = {}) {
       handler: async (req, res) => {
         const url = new URL(req.url || '/', 'http://localhost')
         if (guardHttp(req, res, url)) return
+        if (isCrossSite(req)) { json(res, 403, { ok: false, error: 'cross-site request denied' }); return }
         const phrase = url.searchParams.get('text') || '今天天气不错，我们出门走走吧。'
         if (!voiceReady().tts) { json(res, 503, { ok: false, error: 'TTS 未就绪' }); return }
         if (!voiceReady().stt) { json(res, 503, { ok: false, error: 'ASR 未就绪' }); return }
@@ -2207,45 +2574,55 @@ export function apply(ctx, config = {}) {
     handleMenu, handlePick, newVoiceSession, sendWorkspace, noteAck,
   }
 
-  try { registerRoutes(mount); trace('routes: ' + [...vweb.http.keys()].join(',')) } catch (err) { trace('routes failed: ' + err.stack) }
+  try { registerRoutes(safeRegistry(mount)); trace('routes: ' + [...vweb.http.keys()].join(',')) } catch (err) { trace('routes failed: ' + err.stack) }
 
-  // 任何会话里上传的图片：监听内容寻址目录，新文件自动压成彩色缩略图推到设备。
+  // 任何会话里上传的图片：监听内容寻址目录，新文件自动压成缩略图推到设备。
+  // 默认关闭：转换脚本不在本仓库/本包里时，以前每次上传都会 spawn 一个 ENOENT。
   let forwarder = null
-  try {
-    const home = process.env.USERPROFILE || process.env.HOME || ''
-    const root = join(home, '.dsh', 'attachments', 'v1', 'objects')
-    const script = join(dirname(fileURLToPath(import.meta.url)), 'tools', 'send_image.py')
-    const seen = new Set()
-    const push = (file) => {
-      const name = basename(file)
-      if (!/^[0-9a-f]{64}$/i.test(name) || seen.has(name)) return
-      seen.add(name)
-      setTimeout(() => {
-        try {
-          const fd = openSync(file, 'r')
-          const head = Buffer.alloc(12)
-          readSync(fd, head, 0, 12, 0)
-          closeSync(fd)
-          const isPng = head[0] === 0x89 && head[1] === 0x50
-          const isJpg = head[0] === 0xFF && head[1] === 0xD8
-          const isWebp = head.subarray(0, 4).toString() === 'RIFF'
-          if (!isPng && !isJpg && !isWebp) return
-          const child = spawn(process.env.PYTHON || 'python', [script, file, '--color'], { windowsHide: true, stdio: 'ignore' })
-          child.on('exit', (code) => log('image forward ' + name.slice(0, 8) + ' exit=' + code))
-          child.on('error', (err) => log('image forward spawn failed: ' + err.message))
-        } catch (err) {
-          log('image forward read failed: ' + (err && err.message ? err.message : err))
+  if (conf.imageForward) {
+    try {
+      const home = process.env.USERPROFILE || process.env.HOME || ''
+      const root = join(home, '.dsh', 'attachments', 'v1', 'objects')
+      const script = join(dirname(fileURLToPath(import.meta.url)), 'tools', 'send_image.py')
+      if (!existsSync(script)) {
+        log('image forwarder disabled: missing ' + script)
+      } else if (!existsSync(root)) {
+        log('image forwarder disabled: missing ' + root + '（先上传一张图片，或关闭 imageForward）')
+      } else {
+        const seen = new Set()
+        const push = (file) => {
+          const name = basename(file)
+          if (!/^[0-9a-f]{64}$/i.test(name) || seen.has(name)) return
+          if (!connections.size) return // 没有设备在线时别白跑；下次事件再试
+          seen.add(name)
+          setTimeout(() => {
+            try {
+              const fd = openSync(file, 'r')
+              const head = Buffer.alloc(12)
+              readSync(fd, head, 0, 12, 0)
+              closeSync(fd)
+              const isPng = head[0] === 0x89 && head[1] === 0x50
+              const isJpg = head[0] === 0xFF && head[1] === 0xD8
+              const isWebp = head.subarray(0, 4).toString() === 'RIFF'
+              if (!isPng && !isJpg && !isWebp) return
+              const child = spawn(process.env.PYTHON || 'python', [script, file, '--color'], { windowsHide: true, stdio: 'ignore' })
+              child.on('exit', (code) => log('image forward ' + name.slice(0, 8) + ' exit=' + code))
+              child.on('error', (err) => log('image forward spawn failed: ' + err.message))
+            } catch (err) {
+              log('image forward read failed: ' + (err && err.message ? err.message : err))
+            }
+          }, 500)
         }
-      }, 500)
+        forwarder = watch(root, { recursive: true }, (evt, rel) => {
+          if (!rel) return
+          push(join(root, rel))
+        })
+        disposers.push(() => { try { forwarder.close() } catch {} })
+        log('image forwarder watching ' + root)
+      }
+    } catch (err) {
+      log('image forwarder failed: ' + (err && err.message ? err.message : err))
     }
-    forwarder = watch(root, { recursive: true }, (evt, rel) => {
-      if (!rel) return
-      push(join(root, rel))
-    })
-    disposers.push(() => { try { forwarder.close() } catch {} })
-    log('image forwarder watching ' + root)
-  } catch (err) {
-    log('image forwarder failed: ' + (err && err.message ? err.message : err))
   }
 
   let listener = null
@@ -2254,11 +2631,21 @@ export function apply(ctx, config = {}) {
       listener = http.createServer((req, res) => {
         let path = '/'
         try { path = new URL(req.url || '/', 'http://device').pathname } catch {}
+        const origin = applyCors(req, res)
+        if (req.headers.origin && !origin) {
+          res.writeHead(403, { 'content-type': 'text/plain' })
+          res.end('origin not allowed')
+          return
+        }
+        // 跨源 JSON POST 会先发 OPTIONS；以前这里回 405，浏览器直接把后续请求拦掉。
+        if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return }
         const handler = vweb.http.get(path)
         if (!handler) { res.writeHead(404); res.end(); return }
         Promise.resolve(handler(req, res)).catch(() => { try { res.end() } catch {} })
       })
       listener.on('upgrade', (req, socket, head) => {
+        // 浏览器可以跨源连 ws://host:8098；只放行 loopback / 同主机页面，挡住任意网页冒充设备。
+        if (req.headers.origin && !corsOrigin(req)) { try { socket.destroy() } catch {} ; return }
         let path = '/'
         try { path = new URL(req.url || '/', 'http://device').pathname } catch {}
         const handler = vweb.upgrade.get(path)
@@ -2276,15 +2663,31 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  try {
-    const web = ctx.get('webServer')
-    if (web) { registerRoutes(web); trace('mounted on webServer') }
-  } catch (err) { trace('webServer mount failed: ' + err.stack) }
+  // DSH 0.3.x 启动时，tools / systemPrompt / webServer 可能比本 bundle 行晚就绪。
+  // 以前在 apply 里 ctx.get() 一次，拿不到就永久跳过：工具、系统提示和设备确认闸门
+  // 会静默消失，只有重载插件才恢复。改用 ctx.inject 等到依赖出现再注册。
+  const whenReady = (deps, label, fn) => {
+    try {
+      ctx.inject(deps, () => {
+        try { fn() } catch (err) { trace(label + ' failed: ' + (err && err.stack ? err.stack : err)) }
+      })
+    } catch (err) { trace(label + ' inject failed: ' + (err && err.stack ? err.stack : err)) }
+  }
 
-  registerTools()
-  registerPrompt()
-  registerGuard()
-  voice.logStatus()
+  whenReady(['webServer'], 'webServer mount', () => {
+    const web = ctx.get('webServer')
+    if (!web) return
+    registerRoutes(safeRegistry(web))
+    trace('mounted on webServer')
+  })
+
+  whenReady(['tools'], 'tools register', () => {
+    registerTools()
+    registerGuard()
+  })
+
+  whenReady(['systemPrompt'], 'systemPrompt register', () => registerPrompt())
+  whenReady(['speechToText', 'textToSpeech'], 'voice status', () => voice.logStatus())
 
   // 全局心跳：清理被系统悄悄断开的 socket（半开连接会让 online 数虚高）。
   heartbeat = setInterval(() => {

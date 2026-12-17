@@ -48,7 +48,10 @@ window.__ModuleLoader__.load({
       const dev = state && state.devices && state.devices[0];
       const on = !!(state && state.online);
       const att = (state && state.attached) || {};
+      const cur = (state && state.current) || {};
       const voice = (state && state.voice) || {};
+      const sttReady = !!(voice.stt && voice.stt.ready);
+      const ttsReady = !!(voice.tts && voice.tts.ready);
       const chip = (dev && dev.chip) || (state && state.chip) || '芯片';
 
       const label = err
@@ -114,9 +117,9 @@ window.__ModuleLoader__.load({
               },
             },
             dev ? row('芯片', chip + '（' + dev.id + '）') : null,
-            row('工作区', att.title),
-            row('会话', att.sessionId),
-            row('语音', (voice.stt ? '识别就绪' : '识别未就绪') + ' / ' + (voice.tts ? '播报就绪' : '播报未就绪')),
+            row('工作区', (att.workspace && att.workspace.title) || (cur.workspace && cur.workspace.title)),
+            row('会话', att.title || cur.title || att.sessionId || cur.sessionId),
+            row('语音', (sttReady ? '识别就绪' : '识别未就绪') + ' / ' + (ttsReady ? '播报就绪' : '播报未就绪')),
             row('免提', state && state.handsFree ? '开' : '关'),
             row(
               '最近回执',
@@ -146,10 +149,10 @@ window.__ModuleLoader__.load({
           if (cur) {
             const base = 'http://' + (location.hostname || '127.0.0.1') + ':8098';
             let last = null;
-            const push = () => {
+            const push = (force) => {
               const id = cur.value && cur.value.key;
               const sid = id ? String(id) : '';
-              if (sid === last) return;
+              if (!force && sid === last) return;
               last = sid;
               fetch(base + '/device/active', {
                 method: 'POST',
@@ -157,9 +160,11 @@ window.__ModuleLoader__.load({
                 body: JSON.stringify({ sessionId: sid }),
               }).catch(() => {});
             };
-            push();
-            const off = cur.subscribe(push);
-            if (typeof ctx.effect === 'function') ctx.effect(() => off);
+            push(true);
+            const off = cur.subscribe(() => push(false));
+            // 插件热重载/重装后它的"当前会话"会丢，这里每 15 秒补报一次，免去刷新页面。
+            const timer = setInterval(() => push(true), 15000);
+            if (typeof ctx.effect === 'function') ctx.effect(() => () => { off(); clearInterval(timer); });
           }
         } catch (e) {
           // 客户端服务不可用（旧版 DSH）时静默降级，不影响状态条。

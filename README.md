@@ -5,7 +5,7 @@
 **English** | [中文](README.zh.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6.svg)](LICENSE)
-[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.2.3-111827.svg)](https://github.com/deepseek-ai)
+[![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.3.0--rc.3-111827.svg)](https://github.com/deepseek-ai)
 [![Platform](https://img.shields.io/badge/device-ESP32--C3-16a34a.svg)](#hardware)
 
 ![Device preview](docs/images/screens.png)
@@ -84,7 +84,7 @@ Or install without cloning, straight from the release:
 dsh plugin add github:WmjXiaoJun/dsh-vox
 
 # or the packaged tarball attached to the release
-dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.9.0/dsh-vox-0.9.0.tgz
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.10.0/dsh-vox-0.10.0.tgz
 ```
 
 The plugin is not published to the npm registry yet — use one of the two forms above (both resolve through pnpm, so a plain `pnpm add <spec>` in the profile works too).
@@ -100,13 +100,19 @@ Minimum configuration:
 ```yaml
 path: /device/ws        # device WebSocket path
 devicePort: 8098        # device gateway port
-token: ''               # optional shared secret
+token: ''               # optional shared secret (recommended on a shared LAN)
 voice:
   mode: builtin         # use DSH's built-in STT / TTS
 handsFree: true
 wakeWords:
   - 你好DSH
   - 嗨DSH
+# browser CORS/WS origin allowlist; empty = loopback + the same host only
+allowOrigins: []
+# /device/play WAV directory; empty = endpoint disabled
+demoDir: ''
+# attachment -> device image forwarding; needs tools/send_image.py
+imageForward: false
 ```
 
 ### 4. Connect the device
@@ -147,7 +153,9 @@ also offers `POST /device/panel` with `{show: false}` to close the on-device men
 
 ## Speech
 
-Recognition and synthesis use DSH's built-in `speechToText` / `textToSpeech` services. The plugin only:
+Recognition and synthesis use DSH's built-in `speechToText` / `textToSpeech` services (DSH ≥ 0.3.0-rc.3 with
+the speech bundles enabled). Without `textToSpeech` the turn still runs and the device receives the
+streamed text, but nothing is spoken. The plugin only:
 
 - receives 16 kHz, 16-bit, mono PCM;
 - decides when an utterance ends on release;
@@ -165,6 +173,11 @@ The device has only a few tens of KB of free RAM, so:
 - displayed at 2× scale, about 224×126;
 - the plugin refuses to push images while the device is busy (listening/thinking/speaking) to avoid competing with TTS audio;
 - **color is disabled**: an RGB565 canvas costs 7 KB more and starves the audio uplink (measured: 9.9 KB free heap and the uplink dies with color; 26.8 KB free heap and 324,800 bytes uploaded with grayscale).
+
+Automatic forwarding of attachments is off by default (`imageForward: false`) because it needs
+`tools/send_image.py`, which is not part of this repository/packaged tarball. Push an image explicitly
+with `POST /device/image` (JSON body, `content-type: application/json`) or add the converter and enable
+the option.
 
 ## Protocol (device ↔ plugin)
 
@@ -193,7 +206,11 @@ Binary frames carry PCM uplink from the device and TTS audio or image chunks dow
 
 - Audio stays on the local LAN; the plugin sends it to no third party;
 - recognition and synthesis use the DSH speech services configured on your host;
-- an optional `token` authenticates devices;
+- an optional `token` authenticates devices — set one on any shared LAN; with a token, open the panel at
+  `http://<host>:8098/device?token=<token>` (the composer status line keeps working through the allowed origin);
+- HTTP CORS and WebSocket upgrades only accept loopback or the same host name (`allowOrigins` for a
+  reverse-proxied DSH); mutating HTTP calls require `application/json`;
+- `/device/play` is disabled unless `demoDir` points at a directory of test WAVs;
 - the plugin reads workspaces, sessions, jobs and model information only to speak them back, and never uploads it.
 
 ## FAQ
@@ -202,10 +219,12 @@ Binary frames carry PCM uplink from the device and TTS audio or image chunks dow
 Check that `devicePort` is free, the firewall allows 8098, and both hosts are on the same subnet. DSH's own 3080 binds localhost and cannot serve devices.
 
 **The menu sticks on "loading".**
-Older firmware silently dropped frames while the send lock was held. The plugin health-checks connections idle for 45 seconds, and the firmware now retries control frames.
+Older firmware silently dropped frames while the send lock was held. The plugin health-checks connections idle for 180 seconds, and the firmware now retries control frames.
 
 **Speaking does nothing.**
-Watch the status line: it should show listening/thinking. The plugin only refuses image pushes while busy; speech is unaffected.
+Check the status line: it should show listening/thinking. If the details row says `播报未就绪` (TTS not ready),
+the host has no `textToSpeech` service; the turn still streams text but cannot speak. TTS needs DSH ≥ 0.3.0-rc.3
+with the speech bundles enabled.
 
 **Can it show color?**
 No — see *About images*. This is a hard memory constraint of the chip.
@@ -227,9 +246,18 @@ This repository contains the DSH plugin only. The device firmware (ESP-IDF 5.5, 
 ├── lib/                 # speech, control, workspaces, serial, wake modules
 ├── lib/dashboard.html   # /device status page
 ├── locale/              # zh / en strings
+├── test/                # node:test regression suite (`npm test`)
 ├── docs/DETAIL.md       # plugin detail document
 └── cordis.patch.yml     # bundle manifest
 ```
+
+## Development
+
+```bash
+npm test          # node:test regression suite (audio / wake / intent / control / ws)
+```
+
+The tests are pure functions only — no DSH or device required.
 
 ## License
 

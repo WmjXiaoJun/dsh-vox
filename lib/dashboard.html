@@ -75,19 +75,26 @@
   </div>
 
   <div class="card">
-    <img id="shot" alt="设备屏幕预览" src="/device/preview.png">
+    <img id="shot" alt="设备屏幕预览">
     <div class="dim" id="shotNote">屏幕预览（mock）</div>
   </div>
 
-  <div class="dim">网关 <code id="gw">—</code> · 每 2 秒自动刷新 · <a href="/device/state" style="color:#8ab4ff">原始状态 JSON</a></div>
+  <div class="dim">网关 <code id="gw">—</code> · 每 2 秒自动刷新 · <a id="stateLink" href="/device/state" style="color:#8ab4ff">原始状态 JSON</a></div>
 </div>
 <script>
   const $ = (id) => document.getElementById(id);
+  // 设了 token 时，页面通过 ?token=... 打开；状态/预览/写操作都要把它带上。
+  const TOKEN = new URLSearchParams(location.search).get("token") || "";
+  const tokenQuery = () => (TOKEN ? "?token=" + encodeURIComponent(TOKEN) : "");
+  // 设备 id 来自 WS query（?dev=...），拼进 innerHTML 前必须转义，否则是存储型 XSS。
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
   const NAMES = { idle: "待命", listening: "在听", thinking: "思考中", speaking: "说话中", error: "错误" };
 
   async function tick() {
     try {
-      const r = await fetch("/device/state", { cache: "no-store" });
+      const r = await fetch("/device/state" + tokenQuery(), { cache: "no-store" });
       const s = await r.json();
       const chip = s.chip || (s.devices && s.devices[0] && s.devices[0].chip) || "语音终端";
       $("title").textContent = chip;
@@ -101,13 +108,13 @@
           const name = NAMES[d.state] || d.state || "—";
           const cls = d.state === "idle" ? "ok" : d.state === "error" ? "off" : "busy";
           const age = Math.round((d.ageMs || 0) / 1000);
-          return '<div class="row"><span class="v" style="text-align:left">' + (d.chip || d.id) +
-            '</span><span><span class="badge ' + cls + '">' + name + "</span>" +
+          return '<div class="row"><span class="v" style="text-align:left">' + esc(d.chip || d.id) +
+            '</span><span><span class="badge ' + cls + '">' + esc(name) + "</span>" +
             ' <span class="dim">' + age + " 秒前</span></span></div>";
         }).join("");
       } else {
         box.innerHTML = '<div class="muted">还没有连接。芯片开机后会连到 <code>ws://' +
-          location.host + "/device/ws?dev=…</code></div>";
+          esc(location.host) + "/device/ws?dev=…</code></div>";
       }
 
       const d0 = (s.devices && s.devices[0]) || null;
@@ -123,17 +130,25 @@
       $("hosts").textContent = (s.hosts || []).map((h) => h.address).join(" / ") || "—";
 
       const a = s.attached || {};
-      $("ws").textContent = a.title || "—";
-      $("sess").textContent = a.sessionId || "—";
+      const cur = s.current || {};
+      $("ws").textContent = (a.workspace && a.workspace.title) ||
+        (cur.workspace && cur.workspace.title) || "—";
+      $("sess").textContent = a.sessionId || cur.sessionId || "—";
+      const voice = s.voice || {};
       $("voice").textContent = s.voice
-        ? (s.voice.stt ? "识别就绪" : "识别未就绪") + " / " + (s.voice.tts ? "播报就绪" : "播报未就绪")
+        ? (voice.stt && voice.stt.ready ? "识别就绪" : "识别未就绪") + " / " +
+          (voice.tts && voice.tts.ready ? "播报就绪" : "播报未就绪")
         : "—";
       $("hf").textContent = s.handsFree ? "开" : "关";
       $("ack").textContent = s.lastAck
         ? s.lastAck.what + " · " + new Date(s.lastAck.at).toLocaleTimeString()
         : "—";
       $("gw").textContent = location.origin;
-      $("shot").src = "/device/preview.png?t=" + Date.now();
+      $("stateLink").href = "/device/state" + tokenQuery();
+      const q = new URLSearchParams();
+      if (TOKEN) q.set("token", TOKEN);
+      q.set("t", String(Date.now()));
+      $("shot").src = "/device/preview.png?" + q.toString();
     } catch (e) {
       $("sub").textContent = "网关未响应：" + e.message;
     }
@@ -141,8 +156,18 @@
   tick();
   setInterval(tick, 2000);
 
+  // tools/ 不在本包里时 /device/preview.png 是 404；别每 2 秒显示一个破图。
+  $("shot").addEventListener("error", () => {
+    $("shot").style.display = "none";
+    $("shotNote").textContent = "预览图缺失（tools/mock_all.png 未随包提供）";
+  });
+  $("shot").addEventListener("load", () => {
+    $("shot").style.display = "block";
+    $("shotNote").textContent = "屏幕预览（mock）";
+  });
+
   async function post(path, body) {
-    const r = await fetch(path, {
+    const r = await fetch(path + tokenQuery(), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body || {}),

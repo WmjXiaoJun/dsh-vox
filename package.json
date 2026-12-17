@@ -1,6 +1,6 @@
 {
   "name": "dsh-vox",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "type": "module",
   "description": "DSH 语音终端插件：让 ESP32 语音芯片成为 DeepSeek Harness 的耳朵和嘴（语音对话、免提唤醒、设备面板、图片下发）",
   "license": "MIT",
@@ -38,10 +38,16 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "docs/DETAIL.md"
+    "README.zh.md",
+    "docs/DETAIL.md",
+    "docs/images/*"
   ],
   "engines": {
-    "dsh": ">=0.2.3-0"
+    "dsh": "^0.3.0-rc.3"
+  },
+  "scripts": {
+    "test": "node test/run.mjs",
+    "test:node": "node --test test"
   },
   "dsh": {
     "bundle": {
