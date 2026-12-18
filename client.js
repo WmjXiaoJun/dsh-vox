@@ -4,7 +4,10 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const NAMES = { idle: '待命', listening: '在听', thinking: '思考中', speaking: '说话中', error: '错误' };
+    const NAMES = {
+      idle: ['待命', 'Idle'], listening: ['在听', 'Listening'], thinking: ['思考中', 'Thinking'],
+      speaking: ['说话中', 'Speaking'], error: ['错误', 'Error'],
+    };
 
     function useDevice() {
       const [state, setState] = React.useState(null);
@@ -45,6 +48,9 @@ window.__ModuleLoader__.load({
     function DeviceStatus() {
       const { state, err } = useDevice();
       const [open, setOpen] = React.useState(false);
+      // /device/state 带着网关的语言配置：language 非 zh 时整条状态行切英文。
+      const en = !!(state && state.language && !/^zh/i.test(String(state.language)));
+      const t = (zh, enText) => (en ? enText : zh);
       const dev = state && state.devices && state.devices[0];
       const on = !!(state && state.online);
       const att = (state && state.attached) || {};
@@ -52,21 +58,22 @@ window.__ModuleLoader__.load({
       const voice = (state && state.voice) || {};
       const sttReady = !!(voice.stt && voice.stt.ready);
       const ttsReady = !!(voice.tts && voice.tts.ready);
-      const chip = (dev && dev.chip) || (state && state.chip) || '芯片';
+      const chip = (dev && dev.chip) || (state && state.chip) || t('芯片', 'chip');
+      const stateName = dev && NAMES[dev.state] ? NAMES[dev.state][en ? 1 : 0] : ((dev && dev.state) || t('在线', 'online'));
 
       const label = err
-        ? '语音网关未响应'
+        ? t('语音网关未响应', 'Voice gateway not responding')
         : !state
-          ? '读取芯片状态…'
+          ? t('读取芯片状态…', 'Reading device…')
           : on
-            ? chip + ' · ' + (NAMES[dev.state] || (dev && dev.state) || '在线')
-            : chip + ' 未连接';
+            ? chip + ' · ' + stateName
+            : chip + ' ' + t('未连接', 'disconnected');
 
       const line = h(
         'div',
         {
           onClick: () => setOpen((v) => !v),
-          title: '点开看设备详情',
+          title: t('点开看设备详情', 'Show device details'),
           style: {
             display: 'flex',
             alignItems: 'center',
@@ -90,9 +97,9 @@ window.__ModuleLoader__.load({
         }),
         h('span', { style: { fontWeight: 500 } }, label),
         on && dev
-          ? h('span', { style: { opacity: 0.55 } }, '· ' + Math.round((dev.ageMs || 0) / 1000) + ' 秒前')
+          ? h('span', { style: { opacity: 0.55 } }, '· ' + Math.round((dev.ageMs || 0) / 1000) + t(' 秒前', 's ago'))
           : null,
-        h('span', { style: { opacity: 0.45 } }, open ? '收起' : '详情'),
+        h('span', { style: { opacity: 0.45 } }, open ? t('收起', 'Hide') : t('详情', 'Details')),
       );
 
       const row = (k, v) =>
@@ -116,13 +123,13 @@ window.__ModuleLoader__.load({
                 lineHeight: '18px',
               },
             },
-            dev ? row('芯片', chip + '（' + dev.id + '）') : null,
-            row('工作区', (att.workspace && att.workspace.title) || (cur.workspace && cur.workspace.title)),
-            row('会话', att.title || cur.title || att.sessionId || cur.sessionId),
-            row('语音', (sttReady ? '识别就绪' : '识别未就绪') + ' / ' + (ttsReady ? '播报就绪' : '播报未就绪')),
-            row('免提', state && state.handsFree ? '开' : '关'),
+            dev ? row(t('芯片', 'Chip'), chip + t('（', ' (') + dev.id + t('）', ')')) : null,
+            row(t('工作区', 'Workspace'), (att.workspace && att.workspace.title) || (cur.workspace && cur.workspace.title)),
+            row(t('会话', 'Chat'), att.title || cur.title || att.sessionId || cur.sessionId),
+            row(t('语音', 'Voice'), (sttReady ? t('识别就绪', 'STT ready') : t('识别未就绪', 'STT off')) + ' / ' + (ttsReady ? t('播报就绪', 'TTS ready') : t('播报未就绪', 'TTS off'))),
+            row(t('免提', 'Handsfree'), state && state.handsFree ? t('开', 'on') : t('关', 'off')),
             row(
-              '最近回执',
+              t('最近回执', 'Last ack'),
               state && state.lastAck
                 ? state.lastAck.what + ' · ' + new Date(state.lastAck.at).toLocaleTimeString()
                 : '—',

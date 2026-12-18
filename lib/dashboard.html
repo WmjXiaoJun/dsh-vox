@@ -36,50 +36,50 @@
 </head>
 <body>
 <div class="wrap">
-  <h1><span class="dot" id="dot"></span><span id="title">DSH 语音终端</span></h1>
-  <div class="sub" id="sub">读取中…</div>
+  <h1><span class="dot" id="dot"></span><span id="title" data-zh="DSH 语音终端" data-en="DSH Voice Terminal">DSH 语音终端</span></h1>
+  <div class="sub" id="sub" data-zh="读取中…" data-en="Loading…">读取中…</div>
 
   <div class="card" id="devices"></div>
 
   <div class="card">
-    <div class="row"><span class="k">设备网络</span><span class="v" id="netinfo">—</span></div>
-    <div class="row"><span class="k">本机地址</span><span class="v" id="hosts">—</span></div>
-    <div class="row"><span class="k">配网热点</span><span class="v" id="apinfo">—</span></div>
+    <div class="row"><span class="k" data-zh="设备网络" data-en="Device network">设备网络</span><span class="v" id="netinfo">—</span></div>
+    <div class="row"><span class="k" data-zh="本机地址" data-en="Local address">本机地址</span><span class="v" id="hosts">—</span></div>
+    <div class="row"><span class="k" data-zh="配网热点" data-en="Setup hotspot">配网热点</span><span class="v" id="apinfo">—</span></div>
     <div class="grid2" style="margin-top:10px">
       <form class="form" id="wifiForm">
-        <div class="dim">换 Wi-Fi（下发后设备会重启）</div>
-        <input name="ssid" placeholder="SSID" required maxlength="32">
-        <input name="pass" type="password" placeholder="密码" maxlength="64">
-        <button type="submit">下发 Wi-Fi</button>
+        <div class="dim" data-zh="换 Wi-Fi（下发后设备会重启）" data-en="Change Wi-Fi (the device restarts after sending)">换 Wi-Fi（下发后设备会重启）</div>
+        <input name="ssid" placeholder="SSID" data-zh-ph="SSID" data-en-ph="SSID" required maxlength="32">
+        <input name="pass" type="password" placeholder="密码" data-zh-ph="密码" data-en-ph="Password" maxlength="64">
+        <button type="submit" data-zh="下发 Wi-Fi" data-en="Send Wi-Fi">下发 Wi-Fi</button>
       </form>
       <form class="form" id="gwForm">
-        <div class="dim">网关地址（换电脑时改这里）</div>
+        <div class="dim" data-zh="网关地址（换电脑时改这里）" data-en="Gateway address (when switching computers)">网关地址（换电脑时改这里）</div>
         <input name="host" placeholder="192.168.43.123" required maxlength="63">
         <input name="port" placeholder="8098" value="8098">
-        <button type="submit">下发网关</button>
+        <button type="submit" data-zh="下发网关" data-en="Send gateway">下发网关</button>
       </form>
     </div>
-    <div class="row" style="margin-top:10px"><span class="k">配网 / 诊断</span><span class="v">
-      <button class="ghost" id="portalBtn" type="button">开配网热点</button>
-      <button class="ghost" id="diagBtn" type="button">刷新诊断</button>
+    <div class="row" style="margin-top:10px"><span class="k" data-zh="配网 / 诊断" data-en="Setup / diagnostics">配网 / 诊断</span><span class="v">
+      <button class="ghost" id="portalBtn" type="button" data-zh="开配网热点" data-en="Open setup hotspot">开配网热点</button>
+      <button class="ghost" id="diagBtn" type="button" data-zh="刷新诊断" data-en="Refresh diagnostics">刷新诊断</button>
     </span></div>
     <div class="dim" id="msg"></div>
   </div>
 
   <div class="card">
-    <div class="row"><span class="k">工作区</span><span class="v" id="ws">—</span></div>
-    <div class="row"><span class="k">会话</span><span class="v" id="sess">—</span></div>
-    <div class="row"><span class="k">语音</span><span class="v" id="voice">—</span></div>
-    <div class="row"><span class="k">免提</span><span class="v" id="hf">—</span></div>
-    <div class="row"><span class="k">最近回执</span><span class="v" id="ack">—</span></div>
+    <div class="row"><span class="k" data-zh="工作区" data-en="Workspace">工作区</span><span class="v" id="ws">—</span></div>
+    <div class="row"><span class="k" data-zh="会话" data-en="Chat">会话</span><span class="v" id="sess">—</span></div>
+    <div class="row"><span class="k" data-zh="语音" data-en="Voice">语音</span><span class="v" id="voice">—</span></div>
+    <div class="row"><span class="k" data-zh="免提" data-en="Handsfree">免提</span><span class="v" id="hf">—</span></div>
+    <div class="row"><span class="k" data-zh="最近回执" data-en="Last ack">最近回执</span><span class="v" id="ack">—</span></div>
   </div>
 
   <div class="card">
-    <img id="shot" alt="设备屏幕预览">
-    <div class="dim" id="shotNote">屏幕预览（mock）</div>
+    <img id="shot" alt="设备屏幕预览" data-zh-alt="设备屏幕预览" data-en-alt="Device screen preview">
+    <div class="dim" id="shotNote" data-zh="屏幕预览（mock）" data-en="Screen preview (mock)">屏幕预览（mock）</div>
   </div>
 
-  <div class="dim">网关 <code id="gw">—</code> · 每 2 秒自动刷新 · <a id="stateLink" href="/device/state" style="color:#8ab4ff">原始状态 JSON</a></div>
+  <div class="dim"><span data-zh="网关" data-en="Gateway">网关</span> <code id="gw">—</code> · <span data-zh="每 2 秒自动刷新" data-en="refreshes every 2 s">每 2 秒自动刷新</span> · <a id="stateLink" href="/device/state" style="color:#8ab4ff" data-zh="原始状态 JSON" data-en="Raw state JSON">原始状态 JSON</a></div>
 </div>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -90,30 +90,52 @@
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
-  const NAMES = { idle: "待命", listening: "在听", thinking: "思考中", speaking: "说话中", error: "错误" };
+  const NAMES = { idle: ["待命", "Idle"], listening: ["在听", "Listening"], thinking: ["思考中", "Thinking"], speaking: ["说话中", "Speaking"], error: ["错误", "Error"] };
+  let UI_EN = false;
+  const L = (zh, en) => (UI_EN ? en : zh);
+  // 状态接口里的 language 非 zh 时整页切英文（静态文案靠 data-zh / data-en 属性）。
+  function applyLang(en) {
+    if (document.documentElement.dataset.langApplied && en === UI_EN) return;
+    UI_EN = en;
+    document.documentElement.lang = en ? "en" : "zh-CN";
+    document.documentElement.dataset.langApplied = "1";
+    document.querySelectorAll("[data-en]").forEach((el) => {
+      const val = en ? el.getAttribute("data-en") : el.getAttribute("data-zh");
+      if (val != null) el.textContent = val;
+    });
+    document.querySelectorAll("[data-en-alt]").forEach((el) => {
+      el.setAttribute("alt", en ? el.getAttribute("data-en-alt") : el.getAttribute("data-zh-alt"));
+    });
+    document.querySelectorAll("[data-en-ph]").forEach((el) => {
+      el.placeholder = en ? el.getAttribute("data-en-ph") : el.getAttribute("data-zh-ph");
+    });
+  }
 
   async function tick() {
     try {
       const r = await fetch("/device/state" + tokenQuery(), { cache: "no-store" });
       const s = await r.json();
-      const chip = s.chip || (s.devices && s.devices[0] && s.devices[0].chip) || "语音终端";
+      applyLang(!/^zh/i.test(String(s.language || "zh")));
+      const chip = s.chip || (s.devices && s.devices[0] && s.devices[0].chip) || L("语音终端", "Voice Terminal");
       $("title").textContent = chip;
       document.title = chip + " · DSH";
       $("dot").className = "dot" + (s.online ? " on" : "");
-      $("sub").textContent = s.online ? (chip + " · 在线") : (chip + " · 未连接（芯片开机后会自动连接）");
+      $("sub").textContent = s.online
+        ? chip + " · " + L("在线", "online")
+        : chip + " · " + L("未连接（芯片开机后会自动连接）", "disconnected (the device connects automatically after power-on)");
 
       const box = $("devices");
       if (s.devices && s.devices.length) {
         box.innerHTML = s.devices.map((d) => {
-          const name = NAMES[d.state] || d.state || "—";
+          const name = NAMES[d.state] ? NAMES[d.state][UI_EN ? 1 : 0] : (d.state || "—");
           const cls = d.state === "idle" ? "ok" : d.state === "error" ? "off" : "busy";
           const age = Math.round((d.ageMs || 0) / 1000);
           return '<div class="row"><span class="v" style="text-align:left">' + esc(d.chip || d.id) +
             '</span><span><span class="badge ' + cls + '">' + esc(name) + "</span>" +
-            ' <span class="dim">' + age + " 秒前</span></span></div>";
+            ' <span class="dim">' + age + L(" 秒前", "s ago") + "</span></span></div>";
         }).join("");
       } else {
-        box.innerHTML = '<div class="muted">还没有连接。芯片开机后会连到 <code>ws://' +
+        box.innerHTML = '<div class="muted">' + L("还没有连接。芯片开机后会连到 <code>ws://", "No device connected yet. Once powered on it connects to <code>ws://") +
           esc(location.host) + "/device/ws?dev=…</code></div>";
       }
 
@@ -126,7 +148,7 @@
       } else {
         $("netinfo").textContent = "—";
       }
-      $("apinfo").textContent = d0 && d0.diag ? (d0.diag.portal ? "开 · " + (d0.diag.ap || "") : "关") : (d0 ? "关" : "—");
+      $("apinfo").textContent = d0 && d0.diag ? (d0.diag.portal ? L("开 · ", "on · ") + (d0.diag.ap || "") : L("关", "off")) : (d0 ? L("关", "off") : "—");
       $("hosts").textContent = (s.hosts || []).map((h) => h.address).join(" / ") || "—";
 
       const a = s.attached || {};
@@ -136,10 +158,10 @@
       $("sess").textContent = a.sessionId || cur.sessionId || "—";
       const voice = s.voice || {};
       $("voice").textContent = s.voice
-        ? (voice.stt && voice.stt.ready ? "识别就绪" : "识别未就绪") + " / " +
-          (voice.tts && voice.tts.ready ? "播报就绪" : "播报未就绪")
+        ? (voice.stt && voice.stt.ready ? L("识别就绪", "STT ready") : L("识别未就绪", "STT off")) + " / " +
+          (voice.tts && voice.tts.ready ? L("播报就绪", "TTS ready") : L("播报未就绪", "TTS off"))
         : "—";
-      $("hf").textContent = s.handsFree ? "开" : "关";
+      $("hf").textContent = s.handsFree ? L("开", "on") : L("关", "off");
       $("ack").textContent = s.lastAck
         ? s.lastAck.what + " · " + new Date(s.lastAck.at).toLocaleTimeString()
         : "—";
@@ -150,7 +172,7 @@
       q.set("t", String(Date.now()));
       $("shot").src = "/device/preview.png?" + q.toString();
     } catch (e) {
-      $("sub").textContent = "网关未响应：" + e.message;
+      $("sub").textContent = L("网关未响应：", "Gateway not responding: ") + e.message;
     }
   }
   tick();
@@ -159,11 +181,11 @@
   // tools/ 不在本包里时 /device/preview.png 是 404；别每 2 秒显示一个破图。
   $("shot").addEventListener("error", () => {
     $("shot").style.display = "none";
-    $("shotNote").textContent = "预览图缺失（tools/mock_all.png 未随包提供）";
+    $("shotNote").textContent = L("预览图缺失（tools/mock_all.png 未随包提供）", "Preview image unavailable (tools/mock_all.png is not in this package)");
   });
   $("shot").addEventListener("load", () => {
     $("shot").style.display = "block";
-    $("shotNote").textContent = "屏幕预览（mock）";
+    $("shotNote").textContent = L("屏幕预览（mock）", "Screen preview (mock)");
   });
 
   async function post(path, body) {
@@ -179,37 +201,37 @@
   $("wifiForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    say("下发中…");
+    say(L("下发中…", "Sending…"));
     try {
       const r = await post("/device/net/wifi", { ssid: f.get("ssid"), pass: f.get("pass") });
-      say(r.ok ? "已下发，设备正在重启（约 15 秒）" : "失败：" + (r.error || "unknown"));
-    } catch (err) { say("失败：" + err.message); }
+      say(r.ok ? L("已下发，设备正在重启（约 15 秒）", "Sent. The device is restarting (about 15 seconds).") : L("失败：", "Failed: ") + (r.error || "unknown"));
+    } catch (err) { say(L("失败：", "Failed: ") + err.message); }
   });
 
   $("gwForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
-    say("下发中…");
+    say(L("下发中…", "Sending…"));
     try {
       const r = await post("/device/net/gw", { host: f.get("host"), port: Number(f.get("port")) || 8098 });
-      say(r.ok ? "网关已下发，设备正在重连" : "失败：" + (r.error || "unknown"));
-    } catch (err) { say("失败：" + err.message); }
+      say(r.ok ? L("网关已下发，设备正在重连", "Gateway sent. The device is reconnecting.") : L("失败：", "Failed: ") + (r.error || "unknown"));
+    } catch (err) { say(L("失败：", "Failed: ") + err.message); }
   });
 
   $("portalBtn").addEventListener("click", async () => {
-    say("开启中…");
+    say(L("开启中…", "Opening…"));
     try {
       const r = await post("/device/net/portal", { on: true });
-      say(r.ok ? "热点已开启：手机连 DSH-C3-XXXX 后打开 192.168.4.1" : "失败：" + (r.error || "unknown"));
-    } catch (err) { say("失败：" + err.message); }
+      say(r.ok ? L("热点已开启：手机连 DSH-C3-XXXX 后打开 192.168.4.1", "Hotspot is on: join DSH-C3-XXXX on your phone and open 192.168.4.1") : L("失败：", "Failed: ") + (r.error || "unknown"));
+    } catch (err) { say(L("失败：", "Failed: ") + err.message); }
   });
 
   $("diagBtn").addEventListener("click", async () => {
-    say("拉取诊断…");
+    say(L("拉取诊断…", "Fetching diagnostics…"));
     try {
       const r = await post("/device/net/diag", {});
-      say(r.ok ? "已请求，2 秒内刷新" : "失败：" + (r.error || "unknown"));
-    } catch (err) { say("失败：" + err.message); }
+      say(r.ok ? L("已请求，2 秒内刷新", "Requested. Refreshing within 2 seconds.") : L("失败：", "Failed: ") + (r.error || "unknown"));
+    } catch (err) { say(L("失败：", "Failed: ") + err.message); }
   });
 </script>
 </body>

@@ -40,6 +40,31 @@ test('L0 回话非空', () => {
   }
 })
 
+test('英文 L0 指令', () => {
+  assert.equal(matchIntent('stop', 'en').kind, 'stop')
+  assert.equal(matchIntent("What's the status?", 'en').kind, 'status')
+  assert.equal(matchIntent('new chat', 'en').kind, 'newSession')
+  assert.equal(matchIntent('say that again', 'en').kind, 'replay')
+  assert.equal(matchIntent('list workspaces', 'en').kind, 'workspaces')
+  assert.equal(matchIntent('which workspace am I in', 'en').kind, 'wsCurrent')
+  assert.deepEqual(matchIntent('switch to session 2', 'en'), { kind: 'switchSession', index: 1, text: 'switch to session 2' })
+  assert.equal(matchIntent('switch to workspace Cesium', 'en').kind, 'wsSwitch')
+  assert.equal(matchIntent('switch to Cesium', 'en').name, 'cesium')
+})
+
+test('英文日常回答不会被 L0 截走', () => {
+  assert.equal(matchIntent('yes', 'en'), null)
+  assert.equal(matchIntent('no', 'en'), null)
+  assert.equal(matchIntent('stop the train please', 'en'), null)
+  assert.equal(matchIntent('switch the light on', 'en'), null)
+})
+
+test('英文 L0 回话与中文默认互不影响', () => {
+  assert.equal(replyFor({ kind: 'stop' }, {}, 'en'), 'Okay, stopped.')
+  assert.match(replyFor({ kind: 'reject' }, {}, 'en'), /^Okay/)
+  assert.equal(replyFor({ kind: 'stop' }), '好，停了。')
+})
+
 const WORKSPACES = [
   { id: 'w1', title: 'dsh-vox', path: 'D:\\dsh_plugins\\dsh-vox', sessions: 3 },
   { id: 'w2', title: 'Cesium', path: 'D:\\work\\cesium', sessions: 1 },

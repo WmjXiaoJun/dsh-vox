@@ -84,7 +84,7 @@
 dsh plugin add github:WmjXiaoJun/dsh-vox
 
 # 或者用 release 附件里的打包文件（版本固定）
-dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.10.0/dsh-vox-0.10.0.tgz
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.11.0/dsh-vox-0.11.0.tgz
 ```
 
 本插件**尚未发布到 npm registry**，请用上面两种形式之一（两者底层都走 pnpm，在 profile 里直接 `pnpm add <spec>` 效果相同）。
@@ -101,6 +101,7 @@ dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.10.0/d
 path: /device/ws        # 设备 WS 路径
 devicePort: 8098        # 设备网关端口
 token: ''               # 可选：设备共享密钥（共用局域网建议设置）
+language: zh            # zh | en：en 把设备菜单、提示、播报和浏览器状态切到英文
 voice:
   mode: builtin         # 用 DSH 自带的 STT / TTS
 handsFree: true         # 免提
@@ -114,6 +115,8 @@ demoDir: ''
 # 附件自动转图；需要 tools/send_image.py
 imageForward: false
 ```
+
+把 `language` 设为 `en` 后，网关自己的语音界面会切成英文：设备面板的标题/提示、播报回话与快捷指令、会话标题前缀（Voice Terminal），以及浏览器里的状态行和 `/device` 设备页。默认唤醒词变为 "hey DSH" / "hi DSH"（以及 "hey DeepSeek"），应答变为 "I'm here."；快捷指令也支持 stop、new chat、status、replay、switch to session 2、switch to Cesium 等英文说法。保持 `language: zh` 就是中文默认。
 
 ### 4. 连接设备
 

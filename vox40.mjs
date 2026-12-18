@@ -100,6 +100,19 @@ const VOICE_PROMPT = [
   '用户可以用语音切换工作区（"切到 XX 工作区"）；切换之后你就在那个目录里干活，不要再问路径。',
 ].join('\n')
 
+// 英文语音模式的系统提示（language: en 或其它非 zh 语言时使用）。
+const VOICE_PROMPT_EN = [
+  'The user is talking to you through a voice device: their message is speech recognition output, and your reply will be read aloud.',
+  'So: answer briefly and lead with the conclusion; no Markdown headings, tables or code blocks; do not read out long URLs or file paths;',
+  'Use spoken linkage ("first, ... second, ...") and write numbers and units the way they are said.',
+  'Guess misrecognized words from context; do not ask "did you mean X?" more than once.',
+  'For dangerous actions (deleting, overwriting, destructive commands), say what you are about to do and wait until the user says "confirm" on the device.',
+  'The user can switch workspaces by voice ("switch to the XX workspace"); once switched, work in that directory without asking for the path.',
+].join('\n')
+
+// language 非 zh 时的默认唤醒词；识别文本里的标点/大小写会被 wake.normalize 抹平。
+const EN_WAKE_WORDS = ['hey DSH', 'hi DSH', 'hey DeepSeek', 'hi DeepSeek']
+
 // ---------------------------------------------------------------- 小工具
 
 function json(res, code, obj) {
@@ -199,7 +212,7 @@ class Connection {
   queueUtterance(pcm) {
     if (this.queued.length >= 2) return false
     this.queued.push(pcm)
-    this.send({ t: 'state', s: 'thinking', msg: '排队中' })
+    this.send({ t: 'state', s: 'thinking', msg: this.owner.t('排队中', 'Queued') })
     return true
   }
 
@@ -337,7 +350,7 @@ class Connection {
             this.pcm = []
             this.pcmBytes = 0
             this.setState('idle')
-            this.send({ t: 'error', msg: '没有收到声音' })
+            this.send({ t: 'error', msg: this.owner.t('没有收到声音', 'No sound received') })
           }, 12000)
         }
         armListenWatch()
@@ -352,8 +365,8 @@ class Connection {
         }
         this.listening = false
         if (!o.voiceReady().stt) {
-          this.send({ t: 'error', msg: '语音识别未就绪' })
-          this.setState('error', '语音识别未就绪，请在设置里启用语音输入')
+          this.send({ t: 'error', msg: this.owner.t('语音识别未就绪', 'Speech recognition not ready') })
+          this.setState('error', this.owner.t('语音识别未就绪，请在设置里启用语音输入', 'Enable voice input'))
           return
         }
         o.handleUtterance(this, Buffer.concat(this.pcm)).catch((err) => {
@@ -606,6 +619,12 @@ class Speaker {
 
 export function apply(ctx, config = {}) {
   const conf = { ...DEFAULTS, ...(config || {}), voice: { ...DEFAULTS.voice, ...((config || {}).voice || {}) } }
+  const lang = String(conf.language || 'zh')
+  const UI_EN = !/^zh/i.test(lang)
+  const T = (zh, en) => (UI_EN ? en : zh)
+  // 英文模式且用户没显式配置时，默认唤醒词与应答也用英文；中文模式保持原默认。
+  if (!config || config.wakeWords === undefined) conf.wakeWords = UI_EN ? EN_WAKE_WORDS : DEFAULTS.wakeWords
+  if (!config || config.wakeReply === undefined) conf.wakeReply = UI_EN ? "I'm here." : DEFAULTS.wakeReply
   trace('apply enter')
 
   const logger = ctx.logger
@@ -920,7 +939,7 @@ export function apply(ctx, config = {}) {
       }, currentVoiceSession(conn.devId))
       conn.send({ t: 'status', ...snap })
     } catch (err) {
-      conn.send({ t: 'error', msg: '状态获取失败: ' + (err && err.message ? err.message : err) })
+      conn.send({ t: 'error', msg: T('状态获取失败: ', 'Could not get status: ') + (err && err.message ? err.message : err) })
     }
   }
 
@@ -965,12 +984,12 @@ export function apply(ctx, config = {}) {
     const t = String((s && s.title) || '').trim()
     if (t) return t
     const at = s && s.updatedAt ? new Date(s.updatedAt) : null
-    if (!at || Number.isNaN(at.getTime())) return '未命名会话'
+    if (!at || Number.isNaN(at.getTime())) return T('未命名会话', 'Untitled chat')
     const pad = (n) => String(n).padStart(2, '0')
     const now = new Date()
     return at.toDateString() === now.toDateString()
-      ? '未命名 · ' + pad(at.getHours()) + ':' + pad(at.getMinutes())
-      : '未命名 · ' + (at.getMonth() + 1) + '-' + pad(at.getDate())
+      ? T('未命名 · ', 'Untitled · ') + pad(at.getHours()) + ':' + pad(at.getMinutes())
+      : T('未命名 · ', 'Untitled · ') + (at.getMonth() + 1) + '-' + pad(at.getDate())
   }
 
   // 设备端按字节截断可能切断多字节字符；按码点裁剪，并去掉控制字符和
@@ -1005,7 +1024,7 @@ export function apply(ctx, config = {}) {
       const items = (value && value.items) || []
       return items.map((s) => ({
         id: String(s.id),
-        title: String(s.title || '未命名计划'),
+        title: String(s.title || T('未命名计划', 'Untitled schedule')),
         status: String(s.status || 'unknown'),
         kind: String(s.kind || ''),
         scheduledAt: s.scheduledAt || '',
@@ -1014,6 +1033,17 @@ export function apply(ctx, config = {}) {
       log('schedule list failed: ' + (err && err.message ? err.message : err))
       return []
     }
+  }
+
+  // 任务状态显示成短词：设备面板的右侧副标题只有 46px 宽，长英文会被省略号截断。
+  function jobStatusText(status) {
+    const table = {
+      running: T('在跑', 'run'), pending: T('等待', 'wait'), queued: T('排队', 'wait'),
+      done: T('完成', 'done'), completed: T('完成', 'done'),
+      failed: T('失败', 'fail'), error: T('失败', 'fail'),
+      cancelled: T('停止', 'stop'), canceled: T('停止', 'stop'), killed: T('停止', 'stop'), stopped: T('停止', 'stop'),
+    }
+    return table[String(status || '').toLowerCase()] || clipText(status, 8)
   }
 
   async function buildMenu(conn) {
@@ -1042,24 +1072,26 @@ export function apply(ctx, config = {}) {
         cur: String(s.id) === String(curSess),
       }))
       // 明确的"新会话"入口：在当前工作区新开一个对话（选工作区也会走同样的新建）。
-      items.push({ id: 'nav:new', label: '新会话', sub: '当前工作区', icon: 'play' })
-      items.push({ id: 'nav:more', label: '更多', sub: '工作区/任务/计划', icon: 'left' })
+      items.push({ id: 'nav:new', label: T('新会话', 'New chat'), sub: T('当前工作区', 'here'), icon: 'play' })
+      items.push({ id: 'nav:more', label: T('更多', 'More'), sub: T('工作区/任务/计划', ''), icon: 'left' })
       const curIndex = items.findIndex((i) => i.cur)
       return {
-        t: 'menu', page: 0, title: '会话', hint: 'OK进入 · 长按OK返回',
+        t: 'menu', page: 0, title: T('会话', 'Chats'), hint: T('OK进入 · 长按OK返回', 'OK: open · hold OK: back'),
         sel: curIndex >= 0 ? curIndex : 0,
         items,
       }
     }
 
     if (page === 5) {
+      const jobsCount = control.jobsList(currentVoiceSession(conn.devId)).length
+      const schedulesCount = (await listSchedules()).length
       return {
-        t: 'menu', page: 5, title: '更多', hint: '长按OK返回', sel: 0,
+        t: 'menu', page: 5, title: T('更多', 'More'), hint: T('长按OK返回', 'Hold OK: back'), sel: 0,
         items: [
-          { id: 'nav:sess', label: '全部会话', sub: '', icon: 'list' },
-          { id: 'nav:ws', label: '工作区', sub: workspaces.length + '个', icon: 'dir' },
-          { id: 'nav:jobs', label: '后台任务', sub: control.jobsList(currentVoiceSession(conn.devId)).length + '个', icon: 'play' },
-          { id: 'nav:sch', label: '定时计划', sub: (await listSchedules()).length + '个', icon: 'refresh' },
+          { id: 'nav:sess', label: T('全部会话', 'All chats'), sub: '', icon: 'list' },
+          { id: 'nav:ws', label: T('工作区', 'Workspaces'), sub: T(workspaces.length + '个', String(workspaces.length)), icon: 'dir' },
+          { id: 'nav:jobs', label: T('后台任务', 'Jobs'), sub: T(jobsCount + '个', String(jobsCount)), icon: 'play' },
+          { id: 'nav:sch', label: T('定时计划', 'Schedules'), sub: T(schedulesCount + '个', String(schedulesCount)), icon: 'refresh' },
         ],
       }
     }
@@ -1080,16 +1112,16 @@ export function apply(ctx, config = {}) {
         .map((s) => ({
           id: 'sess:' + s.id,
           label: cleanTitle(sessionLabel(s), 16),
-          sub: s.running ? '在跑' : '',
+          sub: s.running ? T('在跑', 'run') : '',
           icon: 'list',
           cur: String(s.id) === String(curSess),
         }))
       return {
-        t: 'menu', page: 6, title: cleanTitle(ws.title, 12), hint: 'OK进入 · 长按OK返回', sel: 0,
+        t: 'menu', page: 6, title: cleanTitle(ws.title, 12), hint: T('OK进入 · 长按OK返回', 'OK: open · hold OK: back'), sel: 0,
         items: [
-          { id: 'new:ws', label: '新会话', sub: '此工作区', icon: 'play' },
+          { id: 'new:ws', label: T('新会话', 'New chat'), sub: T('此工作区', 'here'), icon: 'play' },
           ...own,
-          { id: 'nav:home', label: '返回', sub: '', icon: 'left' },
+          { id: 'nav:home', label: T('返回', 'Back'), sub: '', icon: 'left' },
         ],
       }
     }
@@ -1097,16 +1129,16 @@ export function apply(ctx, config = {}) {
     let all = []
     let title = ''
     if (page === 1) {
-      title = '工作区'
+      title = T('工作区', 'Workspaces')
       all = workspaces.map((w) => ({
         id: 'ws:' + w.id,
         label: cleanTitle(w.title),
         icon: 'dir',
-        sub: w.sessions ? w.sessions + '会话' : '',
+        sub: w.sessions ? T(w.sessions + '会话', String(w.sessions)) : '',
         cur: w.id === curWs,
       }))
     } else if (page === 2) {
-      title = '会话'
+      title = T('会话', 'Chats')
       const sessions = await control.sessions(30)
       const curSess = currentVoiceSession(conn.devId)
       // 空会话（没输入过内容）不显示；优先只显示当前工作区的会话，
@@ -1120,19 +1152,19 @@ export function apply(ctx, config = {}) {
         id: 'sess:' + s.id,
         label: cleanTitle(sessionLabel(s)),
         icon: 'list',
-        sub: s.running ? '在跑' : (inWs.length ? '' : String(s.cwd || '').replace(/^.*[\\/]/, '')),
+        sub: s.running ? T('在跑', 'run') : (inWs.length ? '' : String(s.cwd || '').replace(/^.*[\\/]/, '')),
         cur: String(s.id) === String(curSess),
       }))
     } else if (page === 3) {
-      title = '后台任务'
-      all = control.jobsList(currentVoiceSession(conn.devId)).map((j) => ({ id: 'job:' + j.id, label: j.label, sub: j.status, cur: false, icon: 'play' }))
+      title = T('后台任务', 'Jobs')
+      all = control.jobsList(currentVoiceSession(conn.devId)).map((j) => ({ id: 'job:' + j.id, label: j.label, sub: jobStatusText(j.status), cur: false, icon: 'play' }))
     } else {
-      title = '定时计划'
+      title = T('定时计划', 'Schedules')
       all = (await listSchedules()).map((s) => ({
         id: 'sch:' + s.id,
         label: s.title,
         icon: 'refresh',
-        sub: s.status === 'active' ? '计划中' : s.status === 'paused' ? '已暂停' : s.status === 'ended' ? '已结束' : s.status,
+        sub: s.status === 'active' ? T('计划中', 'on') : s.status === 'paused' ? T('已暂停', 'hold') : s.status === 'ended' ? T('已结束', 'end') : s.status,
         cur: false,
       }))
     }
@@ -1149,14 +1181,14 @@ export function apply(ctx, config = {}) {
     // 只留一条导航行：还有下一页就显示"下一页"，最后一页显示"返回"。
     // 往回翻靠长按 ▲（网关的 scroll -1 仍然有效）。
     rows.push(hasNext
-      ? { id: 'nav:next', label: '下一页', sub: '', icon: 'play' }
-      : { id: 'nav:home', label: '返回', sub: '', icon: 'left' })
+      ? { id: 'nav:next', label: T('下一页', 'Next page'), sub: '', icon: 'play' }
+      : { id: 'nav:home', label: T('返回', 'Back'), sub: '', icon: 'left' })
     const sel = Math.max(0, all.slice(conn.menuOffset, conn.menuOffset + MENU_WINDOW).findIndex((i) => i.cur))
     return {
       t: 'menu',
       page,
       title: title + (total ? ' ' + (conn.menuOffset + 1) + '-' + Math.min(conn.menuOffset + MENU_WINDOW, total) + '/' + total : ' 0'),
-      hint: 'OK确认 · 长按返回',
+      hint: T('OK确认 · 长按返回', 'OK: open · hold OK: back'),
       sel,
       items: rows.map(({ id, label, sub, cur, icon }) => ({
         id,
@@ -1185,8 +1217,8 @@ export function apply(ctx, config = {}) {
       // 任何一页构建失败都要回一帧，否则设备会一直停在"读取中…"。
       log('menu build failed: ' + (err && err.message ? err.message : err))
       conn.send({
-        t: 'menu', page: conn.menuPage || 0, title: '面板', hint: '读取失败 · 长按返回', sel: 0,
-        items: [{ id: 'nav:home', label: '返回', sub: '', cur: false, icon: 'left' }],
+        t: 'menu', page: conn.menuPage || 0, title: T('面板', 'Panel'), hint: T('读取失败 · 长按返回', 'Load failed · Hold OK'), sel: 0,
+        items: [{ id: 'nav:home', label: T('返回', 'Back'), sub: '', cur: false, icon: 'left' }],
       })
     }
   }
@@ -1229,7 +1261,7 @@ export function apply(ctx, config = {}) {
 
     if (kind === 'ws') {
       const target = listWorkspaces(ctx).find((w) => w.id === value)
-      if (!target) { await speakDirect(conn, '这个工作区已经不在了。'); return }
+      if (!target) { await speakDirect(conn, T('这个工作区已经不在了。', 'That workspace is no longer available.')); return }
       // 点工作区 = 弹出它名下的会话（未分组/别的目录的不显示）。
       conn.menuWorkspace = { id: target.id, path: target.path, title: target.title }
       conn.menuPage = 6
@@ -1245,7 +1277,7 @@ export function apply(ctx, config = {}) {
         for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
       } catch (err) {
         log('panel attach failed: ' + (err && err.message ? err.message : err))
-        await speakDirect(conn, '切换会话失败。')
+        await speakDirect(conn, T('切换会话失败。', 'Could not switch chats.'))
         return
       }
       // 选完会话直接进入：收起面板、更新工作区，不播报（用户要安静的进入）。
@@ -1257,10 +1289,10 @@ export function apply(ctx, config = {}) {
     if (kind === 'job') {
       try {
         control.killJob(value, currentVoiceSession(conn.devId))
-        await speakDirect(conn, '已停止。')
+        await speakDirect(conn, T('已停止。', 'Stopped.'))
       } catch (err) {
         log('panel kill failed: ' + (err && err.message ? err.message : err))
-        await speakDirect(conn, '停止失败。')
+        await speakDirect(conn, T('停止失败。', 'Could not stop it.'))
       }
       conn.send(await buildMenu(conn))
       return
@@ -1268,16 +1300,16 @@ export function apply(ctx, config = {}) {
 
     if (kind === 'sch') {
       const svc = ctx.get('schedule')
-      if (!svc || typeof svc.run !== 'function') { await speakDirect(conn, '定时服务不可用。'); return }
+      if (!svc || typeof svc.run !== 'function') { await speakDirect(conn, T('定时服务不可用。', 'Schedules are not available.')); return }
       try {
         const result = await svc.run({ id: value })
         const code = result && result.code
-        if (code === 'schedule_not_found') await speakDirect(conn, '这个计划不存在。')
-        else if (code === 'schedule_execution_pending') await speakDirect(conn, '这个计划正在执行。')
-        else await speakDirect(conn, '已触发。')
+        if (code === 'schedule_not_found') await speakDirect(conn, T('这个计划不存在。', 'That schedule does not exist.'))
+        else if (code === 'schedule_execution_pending') await speakDirect(conn, T('这个计划正在执行。', 'That schedule is already running.'))
+        else await speakDirect(conn, T('已触发。', 'Triggered.'))
       } catch (err) {
         log('panel schedule run failed: ' + (err && err.message ? err.message : err))
-        await speakDirect(conn, '触发失败。')
+        await speakDirect(conn, T('触发失败。', 'Could not trigger it.'))
       }
       conn.send(await buildMenu(conn))
     }
@@ -1292,7 +1324,7 @@ export function apply(ctx, config = {}) {
       if (cwd) deviceCwd.set(conn.devId, cwd)
       const now = new Date()
       const pad = (n) => String(n).padStart(2, '0')
-      const title = '语音终端 · ' + (now.getMonth() + 1) + '-' + pad(now.getDate()) +
+      const title = T('语音终端 · ', 'Voice Terminal · ') + (now.getMonth() + 1) + '-' + pad(now.getDate()) +
         ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes())
       await control.rename(id, title).catch(() => {})
       await attach(id)
@@ -1302,7 +1334,7 @@ export function apply(ctx, config = {}) {
       trace('new session ' + id + ' cwd=' + (cwd || '?'))
     } catch (err) {
       log('new session failed: ' + (err && err.message ? err.message : err))
-      await speakDirect(conn, '新建会话失败。')
+      await speakDirect(conn, T('新建会话失败。', 'Could not start a new chat.'))
     }
   }
   // ---- 直接把一段文本念出来（L0 回话、device_say、通知都用它）
@@ -1363,7 +1395,7 @@ export function apply(ctx, config = {}) {
       const asr = await voice.transcribe(wav, turn.abort.signal)
       const text = asr.text
       log('asr(' + asr.ms + 'ms): ' + text)
-      if (!text) { conn.send({ t: 'asr', text: '', final: true }); return fail('没有听清') }
+      if (!text) { conn.send({ t: 'asr', text: '', final: true }); return fail(T('没有听清', "Didn't catch that")) }
       conn.send({ t: 'asr', text, final: true, ms: asr.ms })
 
       await dispatchText(conn, turn, text)
@@ -1380,7 +1412,7 @@ export function apply(ctx, config = {}) {
   // L0 命中就地处理，否则交给真实会话。
   async function dispatchText(conn, turn, text) {
     if (conf.intent) {
-      const intent = matchIntent(text)
+      const intent = matchIntent(text, lang)
       if (intent && (await runIntent(conn, turn, intent))) return
     }
     await runAgentTurn(conn, turn, text)
@@ -1410,7 +1442,7 @@ export function apply(ctx, config = {}) {
         // 只叫了名字：应一声，并在几秒内允许直接说命令。
         conn.send({ t: 'asr', text, final: true, wake: true })
         conn.wakeUntil = Date.now() + (Number(conf.wakeArmMs) || 6000)
-        try { await speakDirect(conn, conf.wakeReply || '我在。') } catch (err) {
+        try { await speakDirect(conn, conf.wakeReply || T('我在。', "I'm here.")) } catch (err) {
           log('wake reply failed: ' + err.message)
         }
         return
@@ -1449,7 +1481,7 @@ export function apply(ctx, config = {}) {
 
   async function runAgentTurn(conn, turn, text, opts = {}) {
     const ctrl = ctx.get('sessionController')
-    if (!ctrl) return (conn.turn = null, conn.setState('error', '会话服务不可用'))
+    if (!ctrl) return (conn.turn = null, conn.setState('error', T('会话服务不可用', 'Chat service unavailable')))
 
     // 确认这类"不是用户刚说的话"由调用方指定会话；普通语音回合才走绑定优先级。
     const sessionId = opts.sessionId ? String(opts.sessionId) : await targetSession(conn.devId)
@@ -1465,7 +1497,7 @@ export function apply(ctx, config = {}) {
         turn.state = 'idle'
         conn.turn = null
         // 计数由 handleUtterance/handleHandsFree 的 finally 统一回收，这里不能再减一次。
-        await speakDirect(conn, '这个会话还在跑，等它跑完再说。')
+        await speakDirect(conn, T('这个会话还在跑，等它跑完再说。', "This chat is still running. Let's wait for it to finish."))
         return
       }
     } catch {}
@@ -1537,7 +1569,7 @@ export function apply(ctx, config = {}) {
     const ticker = setInterval(() => {
       if (conn.turn !== turn) return
       const sec = Math.round((Date.now() - startedAt) / 1000)
-      conn.send({ t: 'state', s: 'thinking', msg: '思考中 ' + sec + 's' })
+      conn.send({ t: 'state', s: 'thinking', msg: T('思考中 ', 'Thinking ') + sec + 's' })
     }, 15000)
     ticker.unref?.()
 
@@ -1601,64 +1633,67 @@ export function apply(ctx, config = {}) {
       case 'stop': {
         const sessionId = turn.sessionId || conn.lastSessionId
         if (sessionId) control.cancelTurn(sessionId)
-        return finishIntent(conn, replyFor(intent), 'stopped')
+        return finishIntent(conn, replyFor(intent, {}, lang), 'stopped')
       }
       case 'newSession': {
         // 和面板里的"新会话"一致：优先落在设备当前工作区，而不是 conf.cwd。
         const id = await control.newSession(deviceCwd.get(conn.devId) || conf.cwd || undefined, conf.agentPreset || undefined)
         await attach(id)
         for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
-        return finishIntent(conn, replyFor(intent))
+        return finishIntent(conn, replyFor(intent, {}, lang))
       }
       case 'status': {
         const snap = await control.snapshot({ attached: attachedInfo() }, currentVoiceSession(conn.devId))
         const running = snap.jobs.filter((j) => /run|active|pending/i.test(j.status))
-        const parts = ['现在有 ' + snap.totalSessions + ' 个会话']
-        parts.push(running.length ? '，' + running.length + ' 个任务在跑' : '，没有在跑的任务')
-        if (snap.sessions[0]) parts.push('。最近的是「' + (snap.sessions[0].title || '未命名') + '」')
+        const n = snap.totalSessions
+        const parts = [T('现在有 ' + n + ' 个会话', 'You have ' + n + (n === 1 ? ' chat' : ' chats'))]
+        parts.push(running.length
+          ? T('，' + running.length + ' 个任务在跑', ', ' + running.length + (running.length === 1 ? ' job running' : ' jobs running'))
+          : T('，没有在跑的任务', ', no jobs running'))
+        if (snap.sessions[0]) parts.push(T('。最近的是「' + (snap.sessions[0].title || '未命名') + '」', '. Latest: “' + (snap.sessions[0].title || 'Untitled') + '”'))
         return finishIntent(conn, parts.join(''))
       }
       case 'replay': {
-        return finishIntent(conn, lastAnswer ? lastAnswer.slice(0, 400) : '刚才没有可复述的内容。')
+        return finishIntent(conn, lastAnswer ? lastAnswer.slice(0, 400) : T('刚才没有可复述的内容。', 'Nothing to repeat yet.'))
       }
       case 'switchSession': {
         const list = await control.sessions(8)
         const target = list[intent.index]
-        if (!target) return finishIntent(conn, '没有第 ' + (intent.index + 1) + ' 个会话。')
+        if (!target) return finishIntent(conn, T('没有第 ' + (intent.index + 1) + ' 个会话。', 'There is no chat number ' + (intent.index + 1) + '.'))
         await attach(target.id)
         for (const c of connections) c.send({ t: 'bind', bound: attachedInfo() })
-        return finishIntent(conn, '切到「' + (target.title || '未命名') + '」。')
+        return finishIntent(conn, T('切到「' + (target.title || '未命名') + '」。', 'Switched to “' + (target.title || 'Untitled') + '”.'))
       }
       case 'workspaces': {
         const list = listWorkspaces(ctx)
-        if (!list.length) return finishIntent(conn, '还没有建立工作区。')
-        const names = list.slice(0, 6).map((w, i) => (i + 1) + '、' + w.title).join('；')
-        return finishIntent(conn, '有 ' + list.length + ' 个工作区：' + names + '。')
+        if (!list.length) return finishIntent(conn, T('还没有建立工作区。', 'No workspaces yet.'))
+        const names = list.slice(0, 6).map((w, i) => (i + 1) + T('、', '. ') + w.title).join(T('；', '; '))
+        return finishIntent(conn, T('有 ' + list.length + ' 个工作区：' + names + '。', 'You have ' + list.length + ' workspaces: ' + names + '.'))
       }
       case 'wsCurrent': {
         const info = await currentWorkspaceInfo(activeSessionId(conn))
         if (!info.cwd) {
-          const fallback = deviceCwd.get(conn.devId) || conf.cwd || 'DSH 默认工作目录'
-          return finishIntent(conn, '还没开语音会话，默认目录是 ' + fallback + '。')
+          const fallback = deviceCwd.get(conn.devId) || conf.cwd || T('DSH 默认工作目录', 'the DSH default directory')
+          return finishIntent(conn, T('还没开语音会话，默认目录是 ' + fallback + '。', 'No voice chat yet. The default directory is ' + fallback + '.'))
         }
-        return finishIntent(conn, '现在在「' + (info.workspace ? info.workspace.title : info.cwd) + '」。')
+        return finishIntent(conn, T('现在在「' + (info.workspace ? info.workspace.title : info.cwd) + '」。', 'You are in “' + (info.workspace ? info.workspace.title : info.cwd) + '”.'))
       }
       case 'wsSwitch': {
         const list = listWorkspaces(ctx)
-        if (!list.length) return finishIntent(conn, '没有可用的工作区。')
+        if (!list.length) return finishIntent(conn, T('没有可用的工作区。', 'No workspaces available.'))
         let target = null
         if (Number.isInteger(intent.index)) {
           target = list[intent.index] || null
         } else {
           const m = matchWorkspace(intent.name || '', list)
           if (m.ambiguous) {
-            return finishIntent(conn, '有多个匹配：' + m.ambiguous.map((w) => w.title).join('、') + '，说完整一点。')
+            return finishIntent(conn, T('有多个匹配：' + m.ambiguous.map((w) => w.title).join('、') + '，说完整一点。', 'Several workspaces match: ' + m.ambiguous.map((w) => w.title).join(', ') + '. Please be more specific.'))
           }
           target = m.workspace || null
         }
         if (!target) {
-          const asked = intent.name || ('第' + (intent.index + 1) + '个')
-          return finishIntent(conn, '没找到「' + asked + '」这个工作区。')
+          const asked = intent.name || T('第' + (intent.index + 1) + '个', 'number ' + (intent.index + 1))
+          return finishIntent(conn, T('没找到「' + asked + '」这个工作区。', 'I could not find a workspace named “' + asked + '”.'))
         }
         const sessionId = activeSessionId(conn)
         try {
@@ -1666,19 +1701,19 @@ export function apply(ctx, config = {}) {
           else deviceCwd.set(conn.devId, target.path)
         } catch (err) {
           log('workspace switch failed: ' + (err && err.message ? err.message : err))
-          return finishIntent(conn, '切换失败：' + (err && err.message ? err.message : String(err)))
+          return finishIntent(conn, T('切换失败：', 'Switch failed: ') + (err && err.message ? err.message : String(err)))
         }
         log('workspace -> ' + target.title + ' (' + target.path + ')')
         conn.send({ t: 'workspace', id: target.id, title: target.title, path: target.path })
-        return finishIntent(conn, '好，切到「' + target.title + '」。')
+        return finishIntent(conn, T('好，切到「' + target.title + '」。', 'Switched to “' + target.title + '”.'))
       }
       case 'confirm': {
         const sessionId = turn.sessionId || conn.lastSessionId || currentVoiceSession(conn.devId)
         const pending = takePending(sessionId)
-        if (!pending) return finishIntent(conn, '没有待确认的操作。')
+        if (!pending) return finishIntent(conn, T('没有待确认的操作。', 'Nothing to confirm.'))
         // 只给这一个工具开一次窗口；重试时 guard 会消费掉它。
         armedConfirm.set(String(pending.sessionId), { tool: pending.tool, until: Date.now() + 60000 })
-        await speakDirect(conn, replyFor(intent))
+        await speakDirect(conn, replyFor(intent, {}, lang))
         // 走正常回合：follow + wait + 播报。以前是 fire-and-forget 的 ctrl.prompt，
         // 用户说完"确认"就再也听不到执行结果，而且缺 turn 帧会让固件的 s_playing 卡住。
         await runAgentTurn(conn, turn, '用户已在设备上口头确认，继续执行刚才被拦下的操作。', { sessionId: pending.sessionId })
@@ -1689,11 +1724,11 @@ export function apply(ctx, config = {}) {
         const pending = takePending(sessionId)
         if (pending) {
           armedConfirm.delete(String(pending.sessionId))
-          return finishIntent(conn, replyFor(intent), 'cancelled')
+          return finishIntent(conn, replyFor(intent, {}, lang), 'cancelled')
         }
         // 没有待确认的操作时，"取消"等价于"停"。
         if (conn.lastSessionId) control.cancelTurn(conn.lastSessionId)
-        return finishIntent(conn, '好，停了。', 'stopped')
+        return finishIntent(conn, T('好，停了。', 'Okay, stopped.'), 'stopped')
       }
       default:
         return false
@@ -2055,7 +2090,7 @@ export function apply(ctx, config = {}) {
           // DSH 的 AssembleContext 只有 agent/modelSelection，没有 session；
           // 以前读 context.session 恒为 undefined，VOICE_PROMPT 一次都没生效过。
           const id = context && context.agent && context.agent.id
-          return id && isVoiceSession(String(id)) ? VOICE_PROMPT : ''
+          return id && isVoiceSession(String(id)) ? (UI_EN ? VOICE_PROMPT_EN : VOICE_PROMPT) : ''
         },
       }))
     } catch (err) {
@@ -2140,6 +2175,8 @@ export function apply(ctx, config = {}) {
           ok: true,
           name: 'vox',
           build: PLUGIN_VERSION,
+          // 浏览器端（状态条 / 设备页）据此切换中文或英文文案。
+          language: lang,
           online: connections.size,
           devices: [...connections].map((c) => ({
             id: c.devId,
@@ -2569,7 +2606,7 @@ export function apply(ctx, config = {}) {
   }
 
   const owner = {
-    conf, log, connections, control, voice,
+    conf, log, connections, control, voice, t: T, uiEn: UI_EN,
     voiceReady, voiceStatus, attachedInfo, handleUtterance, handleHandsFree, sendStatus,
     handleMenu, handlePick, newVoiceSession, sendWorkspace, noteAck,
   }

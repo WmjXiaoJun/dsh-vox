@@ -13,6 +13,7 @@
         # 语音挑起的回合怎么进入会话：queue 等当前回合结束，steer 插队。
         promptMode: queue
         turnTimeoutMs: 180000
+        # zh | en：en 会把设备菜单/提示/播报/状态条切到英文，默认唤醒词也切英文。
         language: zh
         # builtin = DSH 自带 speechToText / textToSpeech（默认；TTS 需要 DSH >= 0.2.3 语音包）
         # sidecar = 本地 Python 语音服务（未实现，当前仍走 builtin）

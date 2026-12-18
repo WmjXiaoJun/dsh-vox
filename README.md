@@ -84,7 +84,7 @@ Or install without cloning, straight from the release:
 dsh plugin add github:WmjXiaoJun/dsh-vox
 
 # or the packaged tarball attached to the release
-dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.10.0/dsh-vox-0.10.0.tgz
+dsh plugin add https://github.com/WmjXiaoJun/dsh-vox/releases/download/v0.11.0/dsh-vox-0.11.0.tgz
 ```
 
 The plugin is not published to the npm registry yet — use one of the two forms above (both resolve through pnpm, so a plain `pnpm add <spec>` in the profile works too).
@@ -101,6 +101,7 @@ Minimum configuration:
 path: /device/ws        # device WebSocket path
 devicePort: 8098        # device gateway port
 token: ''               # optional shared secret (recommended on a shared LAN)
+language: zh            # zh | en — en switches device menus, prompts, replies and the browser status to English
 voice:
   mode: builtin         # use DSH's built-in STT / TTS
 handsFree: true
@@ -114,6 +115,8 @@ demoDir: ''
 # attachment -> device image forwarding; needs tools/send_image.py
 imageForward: false
 ```
+
+With `language: en` the gateway's own voice UI is English: device panel titles/hints, spoken replies and quick commands, the session title prefix ("Voice Terminal"), and the status line / `/device` page in the browser. Default wake words become `hey DSH` / `hi DSH` (and "hey DeepSeek"), the wake reply becomes "I'm here.", and the fast commands include stop, new chat, status, replay, "switch to session 2" and "switch to Cesium". Leave `language: zh` for the Chinese defaults.
 
 ### 4. Connect the device
 
